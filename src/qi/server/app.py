@@ -70,7 +70,7 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
     metrics (e.g. ``qi.setup.detect_hardware``) for ``/v1/system`` + dashboard.
     """
     from fastapi import FastAPI, HTTPException
-    from fastapi.responses import StreamingResponse
+    from fastapi.responses import HTMLResponse, StreamingResponse
 
     def _system_report():
         if system_info is None:
@@ -198,7 +198,7 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
 
         return StreamingResponse(stream(), media_type="text/event-stream")
 
-    @app.get("/dashboard")
+    @app.get("/dashboard", response_class=HTMLResponse)
     def dashboard():
         return HTML_PAGE.replace("__MODEL__", model_name).replace("__FAMILY__", family)
 

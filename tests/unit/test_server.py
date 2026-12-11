@@ -94,9 +94,10 @@ def test_job_events_sse(client):
 
 def test_dashboard_renders(client):
     c, _ = client
-    html = c.get("/dashboard").text
-    assert "stub-model" in html          # header model label
-    assert "Generate" in html             # the submit form
+    r = c.get("/dashboard")
+    assert "text/html" in r.headers["content-type"]  # rendered, not raw JSON text
+    assert "stub-model" in r.text          # header model label
+    assert "Generate" in r.text             # the submit form
 
 
 def test_root_redirects_to_dashboard(client):
