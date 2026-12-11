@@ -234,6 +234,88 @@ def _load_resident(model: nn.Module, seeker) -> nn.Module:
     return model
 
 
+# ---------------------------------------------------------------------------
+# GGUF Qwen-Image-2.1 transformer keymap (unsloth layout -> our diffusers names)
+# ---------------------------------------------------------------------------
+
+_GGUF_Q21_PREFIX = "model.diffusion_model."
+
+
+class _GgufTransformer21Seeker:
+    """GGUF -> diffusers-identity keymap for the Qwen-Image-2.1 transformer.
+
+    The unsloth GGUF keeps diffusers naming under a ``model.diffusion_model.``
+    prefix but fuses each block's SwiGLU ``gate_layer``/``proj`` pair into one
+    ``img_mlp.gate_up.weight`` (gate first, up/proj second).  The wrapped
+    :class:`~qi.engine.io.gguf_seeker.GgufSeeker` already returns tensors
+    reshaped to PyTorch layout, so this adapter only translates names and
+    splits the fused FFN weights.  Presents the same ``keys()/__contains__/
+    get()/get_many()/cache_stats()/close()`` surface, so the streaming engine
+    and :func:`_load_resident` consume it unchanged.
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+        self._remap: dict[str, tuple[str, str]] = {}
+        for ckpt_key in inner.keys():
+            if not ckpt_key.startswith(_GGUF_Q21_PREFIX):
+                continue
+            our = ckpt_key[len(_GGUF_Q21_PREFIX):]
+            if our.endswith(".img_mlp.gate_up.weight"):
+                base = our[: -len("gate_up.weight")]
+                self._remap[base + "gate_layer.weight"] = ("gate", ckpt_key)
+                self._remap[base + "proj.weight"] = ("up", ckpt_key)
+            else:
+                self._remap[our] = ("plain", ckpt_key)
+
+    def keys(self) -> list[str]:
+        return list(self._remap)
+
+    def __contains__(self, key: str) -> bool:
+        return key in self._remap
+
+    def __len__(self) -> int:
+        return len(self._remap)
+
+    def get(self, key: str, device=None, dtype=None) -> torch.Tensor:
+        kind, ckpt_key = self._remap[key]
+        tensor = self._inner.get(ckpt_key)
+        if kind == "gate":
+            tensor = tensor.chunk(2, dim=0)[0]
+        elif kind == "up":
+            tensor = tensor.chunk(2, dim=0)[1]
+        if dtype is not None and tensor.dtype != dtype:
+            tensor = tensor.to(dtype)
+        if device is not None:
+            dev = torch.device(device)
+            if tensor.device != dev:
+                tensor = tensor.to(dev)
+        return tensor
+
+    def get_many(self, keys, device=None, dtype=None):
+        return {k: self.get(k, device=device, dtype=dtype) for k in keys}
+
+    def cache_stats(self):
+        return self._inner.cache_stats()
+
+    def close(self):
+        self._inner.close()
+
+
+def _transformer21_seeker(directory: Path, ram_budget_bytes: int, remap: dict[str, str] | None = None):
+    """Seeker for the 2.1 transformer: GGUF (auto keymap) or safetensors."""
+    gguf_files = sorted(directory.glob("*.gguf"))
+    if gguf_files:
+        from qi.engine.io.gguf_seeker import GgufSeeker
+
+        seeker = GgufSeeker(gguf_files, ram_budget_bytes=ram_budget_bytes)
+        return _GgufTransformer21Seeker(seeker) if remap is None else RemappedSeeker(seeker, remap)
+    seeker = SafetensorsSeeker(directory, ram_budget_bytes=ram_budget_bytes)
+    if remap is not None:
+        seeker = RemappedSeeker(seeker, remap)
+    return seeker
+
+
 def load_transformer21(
     directory: str | Path,
     *,
@@ -246,7 +328,9 @@ def load_transformer21(
     """QwenImage21Transformer from a diffusers-format or GGUF directory.
 
     ``keymap``: checkpoint_key -> our_key translation for non-identity
-    checkpoints (GGUF layouts); None = identity (diffusers safetensors).
+    checkpoints; None = identity (diffusers safetensors) or, for GGUF, the
+    built-in unsloth keymap (``model.diffusion_model.`` prefix + fused
+    ``img_mlp.gate_up.weight`` split).
     """
     from qi.engine.models.qwen_image21.transformer import QwenImage21Transformer
 
@@ -257,11 +341,11 @@ def load_transformer21(
 
     if not stream:
         model = _construct(QwenImage21Transformer, config, meta=False)
-        seeker = _make_seeker(directory, ram_budget_bytes, remap)
+        seeker = _transformer21_seeker(directory, ram_budget_bytes, remap)
         return _load_resident(model, seeker).to(device=device, dtype=dtype).eval()
 
     model = _construct(QwenImage21Transformer, config, meta=True)
-    seeker = _make_seeker(directory, ram_budget_bytes, remap)
+    seeker = _transformer21_seeker(directory, ram_budget_bytes, remap)
     streamer = NaiveBlockStreamer(
         model, seeker, stream_prefixes=("transformer_blocks.",), device=device, dtype=dtype
     )
