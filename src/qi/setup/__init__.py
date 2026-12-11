@@ -266,3 +266,21 @@ def save_run_script(repo_root: Path, model_id: str, display: str, cmd: list[str]
     )
     script.chmod(0o755)
     return script
+
+
+def is_model_downloaded(model: dict, quant: dict, target: Path) -> bool:
+    """True when the transformer GGUF + config + TE/VAE weights are all present.
+
+    ``huggingface_hub`` downloads are resumable, so a missing file just means
+    the next download picks up where it left off — this is only a fast-path
+    check to avoid re-prompting when everything is already on disk.
+    """
+    def _has_safetensors(d: Path) -> bool:
+        return d.is_dir() and any(d.glob("*.safetensors"))
+
+    return (
+        (target / "transformer" / quant["file"]).exists()
+        and (target / "transformer" / "config.json").exists()
+        and _has_safetensors(target / "text_encoder")
+        and _has_safetensors(target / "vae")
+    )

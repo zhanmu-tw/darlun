@@ -22,6 +22,7 @@ from qi.setup import (
     detect_hardware,
     download_model,
     get_model,
+    is_model_downloaded,
     load_catalog,
     quant_fit_report,
     recommend_quant,
@@ -143,15 +144,18 @@ def cmd_setup(args, catalog) -> int:
             except ValueError:
                 pass  # Enter (or non-numeric) -> keep the recommendation
 
-    # download
+    # download (skipped with a note when the files are already on disk)
     target = Path(__file__).resolve().parent / "models" / model["id"]
-    print(f"── Download ── {model['display']} → {target}")
-    print(f"  transformer: {quant['file']} ({quant['gb']:.1f} GB) from {model['sources']['transformer']}")
-    print(f"  + text_encoder/vae/processor/scheduler from {model['sources']['text_encoder']}")
-    if not args.yes and _ask("Download now?", "y").lower() not in ("y", "yes", ""):
-        print("skipping download (re-run to download).")
+    if is_model_downloaded(model, quant, target):
+        print(f"── Model already downloaded at {target}")
     else:
-        download_model(model, quant, target)
+        print(f"── Download ── {model['display']} → {target}")
+        print(f"  transformer: {quant['file']} ({quant['gb']:.1f} GB) from {model['sources']['transformer']}")
+        print(f"  + text_encoder/vae/processor/scheduler from {model['sources']['text_encoder']}")
+        if not args.yes and _ask("Download now?", "y").lower() not in ("y", "yes", ""):
+            print("skipping download (re-run to download).")
+        else:
+            download_model(model, quant, target)
 
     # launch
     if args.no_launch:

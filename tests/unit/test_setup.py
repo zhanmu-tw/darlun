@@ -120,3 +120,21 @@ def test_save_run_script(tmp_path):
     assert "--model-dir /opt/qiengine/models/qwen-image-2.1" in content
     assert content.startswith("#!/bin/sh")
     assert script.stat().st_mode & 0o111  # executable bit set
+
+
+def test_is_model_downloaded(tmp_path):
+    from qi.setup import is_model_downloaded
+
+    model = {"id": "m", "display": "M"}
+    quant = {"file": "qwen-image-2.1-Q8_0.gguf", "gb": 7.6}
+    target = tmp_path / "m"
+    assert is_model_downloaded(model, quant, target) is False
+
+    (target / "transformer").mkdir(parents=True)
+    (target / "transformer" / quant["file"]).write_text("x")
+    (target / "transformer" / "config.json").write_text("{}")
+    (target / "text_encoder").mkdir()
+    (target / "text_encoder" / "model.safetensors").write_text("x")
+    (target / "vae").mkdir()
+    (target / "vae" / "diffusion_pytorch_model.safetensors").write_text("x")
+    assert is_model_downloaded(model, quant, target) is True
