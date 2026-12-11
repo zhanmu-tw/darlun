@@ -65,7 +65,8 @@ def test_assert_bit_exact_reports_shape_mismatch():
 def test_tolerance_band_allows_small_dequant_drift():
     ref = _t(64)
     got = ref + torch.full((64,), 1e-3)  # dequant-like drift
-    assert_within_tolerance({"x": ref}, {"x": got}, rtol=1e-2)  # must not raise
+    # atol covers near-zero refs where rtol alone would flag real drift
+    assert_within_tolerance({"x": ref}, {"x": got}, rtol=1e-2, atol=2e-3)  # must not raise
 
 
 def test_tolerance_band_rejects_large_drift():

@@ -97,10 +97,27 @@ def assert_bit_exact(ref: Any, got: Any, *, context: str = "") -> None:
 def assert_within_tolerance(
     ref: Any, got: Any, *, rtol: float, atol: float = 0.0, context: str = ""
 ) -> None:
-    """Invariant 2: lossy paths (GGUF dequant) must stay inside a documented band."""
-    for stats in compare(ref, got):
-        bound = atol + rtol * max(abs(stats.max_abs), 1e-12)
-        if stats.max_abs > bound and stats.max_rel > rtol:
+    """Invariant 2: lossy paths (GGUF dequant) must stay inside a documented band.
+
+    Elementwise torch.allclose-style check: ``|ref - got| <= atol + rtol * |ref|``.
+    """
+    ref_tensors = dict(iter_tensors(ref))
+    got_tensors = dict(iter_tensors(got))
+    missing = set(ref_tensors) - set(got_tensors)
+    extra = set(got_tensors) - set(ref_tensors)
+    if missing or extra:
+        raise KeyError(f"tensor key mismatch: missing={sorted(missing)} extra={sorted(extra)}")
+    for path, r in ref_tensors.items():
+        g = got_tensors[path]
+        if r.shape != g.shape:
+            raise ValueError(f"{path}: shape mismatch ref={tuple(r.shape)} got={tuple(g.shape)}")
+        r64 = r.detach().to(torch.float64)
+        g64 = g.detach().to(torch.float64)
+        excess = (r64 - g64).abs() - (atol + rtol * r64.abs())
+        violating = excess > 0
+        if violating.any():
             raise AssertionError(
-                f"outside tolerance {context} (rtol={rtol}, atol={atol}):\n  {stats.describe()}"
+                f"outside tolerance {context} (rtol={rtol}, atol={atol}): "
+                f"{int(violating.sum())} violating elements at {path}, "
+                f"worst excess {excess.max().item():.3e}"
             )
