@@ -97,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
 
     app = create_app(pipeline, model_name=args.model_dir.name, family=family,
                      system_info=_system_info, model_dir=args.model_dir,
+                     active_gpu=args.gpu,
                      **({"default_steps": args.steps} if args.steps else {}))
 
     import uvicorn

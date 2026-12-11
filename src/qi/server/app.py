@@ -83,12 +83,15 @@ class _SuppressCancelledMiddleware:
 
 def create_app(pipeline, model_name: str, *, default_steps: int = 40,
                default_cfg: float = 1.0, family: str = "qwen_image21",
-               system_info: Any = None, model_dir: Any = None) -> Any:
+               system_info: Any = None, model_dir: Any = None,
+               active_gpu: int | None = None) -> Any:
     """Build the FastAPI app around a loaded pipeline.
 
     ``system_info``: optional zero-arg callable returning a dict of GPU/RAM
     metrics (e.g. ``qi.setup.detect_hardware``) for ``/v1/system`` + dashboard.
     ``model_dir``: optional Path to the model directory (for its on-disk size).
+    ``active_gpu``: optional CUDA index the engine runs on — the dashboard only
+    shows that GPU (co-tenant cards we aren't using are noise).
     """
     from fastapi import FastAPI, HTTPException
     from fastapi.responses import HTMLResponse, StreamingResponse
@@ -118,12 +121,16 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
             return {"gpus": [], "ram_total_gb": 0.0, "ram_free_gb": 0.0}
         hw = system_info()
         if hasattr(hw, "gpus"):  # Hardware dataclass
-            return {
-                "gpus": [{"index": g.index, "name": g.name, "total_gb": g.total_gb, "free_gb": g.free_gb}
-                         for g in hw.gpus],
-                "ram_total_gb": hw.ram_total_gb, "ram_free_gb": hw.ram_free_gb,
-            }
-        return hw
+            gpus = [{"index": g.index, "name": g.name, "total_gb": g.total_gb, "free_gb": g.free_gb}
+                    for g in hw.gpus]
+            ram_total, ram_free = hw.ram_total_gb, hw.ram_free_gb
+        else:  # already a plain dict
+            gpus = hw.get("gpus", [])
+            ram_total = hw.get("ram_total_gb", 0.0)
+            ram_free = hw.get("ram_free_gb", 0.0)
+        if active_gpu is not None:
+            gpus = [g for g in gpus if g.get("index") == active_gpu]
+        return {"gpus": gpus, "ram_total_gb": ram_total, "ram_free_gb": ram_free}
 
     def _generate(kind: str, params: dict, progress_cb) -> list[str]:
         import torch as _torch
@@ -309,7 +316,8 @@ header h1{font-size:1.1rem;margin:0;font-weight:600}header small{color:var(--dim
 .tab:hover{color:var(--txt)}
 .tab.active{color:var(--acc);border-bottom:2px solid var(--acc);font-weight:600}
 .tabcontent{display:none}.tabcontent.active{display:block}
-.wrap{display:grid;grid-template-columns:320px 1fr;gap:1rem;padding:1.5rem}
+.wrap{display:grid;grid-template-columns:1fr;gap:1rem;padding:1.5rem 1.5rem 1rem}
+.statsrow{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:1rem;padding:0 1.5rem 1.5rem}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:.5rem;padding:1rem}
 .panel h2{font-size:.8rem;margin:0 0 .75rem;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
 .bar{height:.65rem;background:#0a0d12;border-radius:.3rem;overflow:hidden;margin:.35rem 0 .6rem}
@@ -337,6 +345,12 @@ pre.code{background:#0a0d12;border:1px solid var(--line);border-radius:.4rem;pad
 .pbar{height:.3rem;background:#0a0d12;border-radius:.15rem;overflow:hidden;margin-top:.35rem;max-width:220px}
 .pbar>i{display:block;height:100%;background:var(--acc);transition:width .4s}
 .ptxt{font-size:.7rem;color:var(--dim);margin-top:.15rem}
+.seq{display:flex;align-items:center;gap:.35rem;margin-top:.3rem;flex-wrap:wrap}
+.ph{font-size:.68rem;padding:.1rem .45rem;border-radius:.8rem;background:#262c36;color:#9aa6b2;text-transform:uppercase;letter-spacing:.04em}
+.ph.done{background:#12391f;color:#7ee2a0}
+.dots{display:inline-flex;gap:2px;align-items:center}
+.dot{width:5px;height:5px;border-radius:50%;background:#262c36;transition:background .15s}
+.dot.done{background:var(--acc)}
 .status.succeeded{background:#12391f;color:#7ee2a0}.status.running{background:#12394d;color:#7ecfee}
 .status.failed{background:#3d1519;color:#ff9b9b}.status.queued{background:#262c36;color:#9aa6b2}
 form{display:flex;gap:.5rem;margin-bottom:1rem}form input{flex:1;background:#0a0d12;border:1px solid var(--line);color:var(--txt);padding:.5rem .7rem;border-radius:.35rem}
@@ -350,22 +364,23 @@ form button{background:var(--acc);border:0;color:#fff;padding:.5rem 1rem;border-
 </nav>
 <div id="tab-generate" class="tabcontent active">
 <div class="wrap">
-  <div class="panel" id="syspanel"><h2>Hardware</h2><div id="gpus"></div>
-    <h2 style="margin-top:1rem">RAM</h2><div class="bar"><i id="rambar"></i></div>
-    <div class="metric"><span>free</span><b id="ramtxt">…</b></div></div>
   <div class="panel"><h2>Generate</h2>
     <form id="genform"><input id="prompt" placeholder="prompt" value="a tiny orange cat on a windowsill">
       <input id="size" placeholder="1024" style="max-width:6rem"><button>Generate</button></form>
     <h2>Recent</h2><div id="jobs"><p style="color:var(--dim)">loading…</p></div></div>
 </div>
-<div class="panel about" style="margin-bottom:1.5rem">
-  <h2>Memory — where the model lives</h2>
-  <div class="metric"><span>pinned in VRAM</span><b id="mem-pinned">…</b></div>
-  <div class="metric"><span>VRAM resident (head + VAE + TE)</span><b id="mem-resident">…</b></div>
-  <div class="metric"><span>RAM cache (packed weights)</span><b id="mem-ram">…</b></div>
-  <div class="metric"><span>RAM cache hits</span><b id="mem-hits">…</b></div>
-  <div class="metric"><span>read from disk (cumulative)</span><b id="mem-diskread">…</b></div>
-  <div class="metric"><span>model size on disk</span><b id="mem-disktotal">…</b></div>
+<div class="statsrow">
+  <div class="panel"><h2>GPU</h2><div id="gpus"></div></div>
+  <div class="panel"><h2>RAM</h2><div class="bar"><i id="rambar"></i></div>
+    <div class="metric"><span>free</span><b id="ramtxt">…</b></div></div>
+  <div class="panel"><h2>Memory — where the model lives</h2>
+    <div class="metric"><span>pinned in VRAM</span><b id="mem-pinned">…</b></div>
+    <div class="metric"><span>VRAM resident</span><b id="mem-resident">…</b></div>
+    <div class="metric"><span>RAM cache (packed)</span><b id="mem-ram">…</b></div>
+    <div class="metric"><span>RAM cache hits</span><b id="mem-hits">…</b></div>
+    <div class="metric"><span>read from disk</span><b id="mem-diskread">…</b></div>
+    <div class="metric"><span>model on disk</span><b id="mem-disktotal">…</b></div>
+  </div>
 </div>
 </div>
 <div id="tab-about" class="tabcontent">
@@ -436,6 +451,19 @@ function renderGauges(s){
   document.getElementById('rambar').style.width = rpct+'%';
   document.getElementById('ramtxt').textContent = `${s.ram_free_gb.toFixed(1)} / ${s.ram_total_gb.toFixed(0)} GB`;
 }
+function seqHTML(p){
+  if(!p) return '';
+  const encodeDone = p.phase !== 'encoding';
+  const decodeDone = p.phase === 'decoding';
+  let dots = '';
+  if(p.phase === 'denoising'){
+    for(let i=0;i<p.total;i++){ dots += `<span class="dot${i<=p.step?' done':''}"></span>`; }
+  }
+  const txt = p.phase==='denoising' ? `${p.step+1}/${p.total}` : p.phase;
+  return `<div class="seq"><span class="ph${encodeDone?' done':''}">encode</span>`+
+    (dots?`<span class="dots">${dots}</span>`:'')+
+    `<span class="ph${decodeDone?' done':''}">decode</span><span class="ptxt">${txt}</span></div>`;
+}
 function renderJobs(jobs){
   const el=document.getElementById('jobs');
   if(!jobs.length){ el.innerHTML='<p style="color:var(--dim)">none yet</p>'; return; }
@@ -444,8 +472,7 @@ function renderJobs(jobs){
       const img = (j.result_b64&&j.result_b64[0]) ? `<a href="/v1/images/jobs/${j.id}/download" title="download"><img class="thumb" src="data:image/png;base64,${j.result_b64[0]}"></a>` : '<div class="thumb"></div>';
       const now = Date.now()/1000;
       const live = (j.status==='running' && j.started) ? `${(now-j.started).toFixed(0)}s` : ((j.started&&j.finished) ? (j.finished-j.started).toFixed(1) : '—');
-      const prog = (j.progress && j.status==='running')
-        ? `<div class="pbar"><i style="width:${Math.min(100,100*(j.progress.step+1)/j.progress.total)}%"></i></div><div class="ptxt">${j.progress.phase} ${j.progress.step+1}/${j.progress.total}</div>` : '';
+      const prog = (j.status==='running') ? seqHTML(j.progress) : '';
       const err = j.error ? `<div class="err">${j.error.replace(/</g,'&lt;')}</div>` : '';
       const dl = (j.result_b64&&j.result_b64[0]) ? `<a class="dl" href="/v1/images/jobs/${j.id}/download">↓ download</a>` : '';
       return `<tr><td>${img}</td><td>${j.id}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${prog}${err}${dl}</td><td><span class="status ${j.status}">${j.status}</span></td><td>${live}</td></tr>`;

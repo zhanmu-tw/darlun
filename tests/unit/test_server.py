@@ -150,6 +150,23 @@ def test_system_endpoint_uses_provider():
     assert sys["gpus"][0]["name"] == "X" and sys["ram_free_gb"] == 10
 
 
+def test_system_endpoint_filters_to_active_gpu():
+    from fastapi.testclient import TestClient
+
+    two_gpus = lambda: {
+        "gpus": [
+            {"index": 0, "name": "A", "total_gb": 24, "free_gb": 5},
+            {"index": 1, "name": "B", "total_gb": 24, "free_gb": 4},
+        ],
+        "ram_total_gb": 62, "ram_free_gb": 10,
+    }
+    app = create_app(StubPipeline(), "m", family="qwen_image21",
+                     system_info=two_gpus, active_gpu=0)
+    c = TestClient(app)
+    shown = c.get("/v1/system").json()["gpus"]
+    assert [g["index"] for g in shown] == [0]  # only the card the engine uses
+
+
 def test_unknown_job_404(client):
     c, _ = client
     assert c.get("/v1/images/jobs/nope").status_code == 404
