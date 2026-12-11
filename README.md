@@ -25,8 +25,8 @@ oracles (36 tests). **M1 next**: first pixels on real weights (GPU machine).
 ## Quickstart (planned for M5)
 
 ```bash
-git clone git@git.services.milktea.tw:AgentOps/Darlun.git
-cd Darlun
+git clone https://github.com/zhanmu-tw/darlun
+cd darlun
 ./setup.sh          # first run: guided; later runs: straight to the server
 ```
 
