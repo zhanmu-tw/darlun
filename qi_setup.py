@@ -13,7 +13,7 @@ download resumes; a later run with --yes re-launches the server.
 from __future__ import annotations
 
 import argparse
-import subprocess
+import os
 import sys
 from pathlib import Path
 
@@ -196,7 +196,14 @@ def cmd_setup(args, catalog) -> int:
     if not args.yes and _ask("Launch now?", "y").lower() not in ("y", "yes", ""):
         print(f"launch manually: {' '.join(cmd)}")
         return 0
-    return subprocess.call(cmd)
+    # replace this process with the server so Ctrl-C goes straight to uvicorn
+    # (no parent left to print a KeyboardInterrupt traceback)
+    try:
+        os.execv(cmd[0], cmd)
+    except OSError as e:
+        print(f"failed to launch server: {e}", file=sys.stderr)
+        return 1
+    return 0  # unreachable
 
 
 def main(argv: list[str] | None = None) -> int:
