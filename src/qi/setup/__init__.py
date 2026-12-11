@@ -40,6 +40,9 @@ class Hardware:
     ram_total_gb: float = 0.0
     ram_free_gb: float = 0.0
     disk_free_gb: float = 0.0
+    cpu_cores: int = 0
+    cpu_threads: int = 0
+    cpu_percent: float = 0.0
 
     def best_gpu(self) -> GPU | None:
         if not self.gpus:
@@ -53,6 +56,43 @@ def _run(cmd: list[str]) -> str | None:
         return out.stdout if out.returncode == 0 else None
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return None
+
+
+_cpu_prev: dict[str, int] | None = None
+
+
+def _cpu_topology() -> tuple[int, int]:
+    """(physical cores, logical threads) read from /proc/cpuinfo."""
+    try:
+        lines = Path("/proc/cpuinfo").read_text().splitlines()
+        threads = sum(1 for ln in lines if ln.startswith("processor"))
+        core_ids = {ln.split(":", 1)[1].strip() for ln in lines if ln.startswith("core id")}
+        cores = len(core_ids) or threads
+        return cores, threads
+    except OSError:
+        return 0, 0
+
+
+def _cpu_percent() -> float:
+    """CPU utilisation since the previous call (0.0 on the first call)."""
+    global _cpu_prev
+    try:
+        parts = Path("/proc/stat").read_text().splitlines()[0].split()
+        if parts[0] != "cpu":
+            return 0.0
+        vals = list(map(int, parts[1:8]))  # user nice system idle iowait irq softirq steal
+    except (OSError, ValueError, IndexError):
+        return 0.0
+    cur = {"total": sum(vals), "idle": vals[3] + vals[4]}  # idle + iowait
+    if _cpu_prev is None:
+        _cpu_prev = cur
+        return 0.0
+    d_total = cur["total"] - _cpu_prev["total"]
+    d_idle = cur["idle"] - _cpu_prev["idle"]
+    _cpu_prev = cur
+    if d_total <= 0:
+        return 0.0
+    return max(0.0, min(100.0, 100.0 * (1.0 - d_idle / d_total)))
 
 
 def detect_hardware(models_dir: Path | None = None) -> Hardware:
@@ -104,8 +144,10 @@ def detect_hardware(models_dir: Path | None = None) -> Hardware:
     except OSError:
         pass
 
+    cores, threads = _cpu_topology()
     return Hardware(gpus=gpus, processes=processes,
-                    ram_total_gb=ram_total, ram_free_gb=ram_free, disk_free_gb=disk_free)
+                    ram_total_gb=ram_total, ram_free_gb=ram_free, disk_free_gb=disk_free,
+                    cpu_cores=cores, cpu_threads=threads, cpu_percent=_cpu_percent())
 
 
 # ---------------------------------------------------------------------------
