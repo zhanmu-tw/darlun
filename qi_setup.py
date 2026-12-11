@@ -152,7 +152,11 @@ def cmd_setup(args, catalog) -> int:
     ]
     if gpu_idx is not None:
         cmd += ["--gpu", str(gpu_idx)]
-    cmd += ["--vram-budget-gb", str(max(1.0, gpu_free)), "--ram-budget-gb", str(max(2.0, ram_free))]
+    # budgets follow the same headroom factor as the recommendation, so the
+    # RAM cache never over-commits on a shared box (e.g. co-tenant strata)
+    vram_budget = max(1.0, gpu_free * HEADROOM)
+    ram_budget = max(2.0, ram_free * HEADROOM)
+    cmd += ["--vram-budget-gb", f"{vram_budget:.2f}", "--ram-budget-gb", f"{ram_budget:.2f}"]
     if args.port:
         cmd += ["--port", str(args.port)]
     print(f"── Launch ── {' '.join(cmd)}")

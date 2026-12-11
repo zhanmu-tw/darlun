@@ -219,13 +219,13 @@ def download_model(
     gguf_repo = repo or model["sources"]["transformer"]
     te_repo = text_encoder_repo or model["sources"]["text_encoder"]
 
-    # 1. transformer GGUF + config.json (config comes from the te repo's sibling
-    #    'transformer/' — the standalone GGUF repo has no config.json)
+    # 1. transformer GGUF + config.json (config comes from the reference repo's
+    #    'transformer/' dir — download it into `target`, not `target/transformer`)
     tf_dir = target / "transformer"
     tf_dir.mkdir(parents=True, exist_ok=True)
     hf_hub_download(gguf_repo, quant["file"], local_dir=str(tf_dir))
     try:
-        hf_hub_download(te_repo, "transformer/config.json", local_dir=str(tf_dir))
+        hf_hub_download(te_repo, "transformer/config.json", local_dir=str(target))
     except Exception:
         # tolerate: config may be constructible from GGUF metadata instead
         pass
