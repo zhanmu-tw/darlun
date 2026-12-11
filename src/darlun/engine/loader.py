@@ -246,23 +246,32 @@ _GGUF_Q21_PREFIX = "model.diffusion_model."
 class _GgufTransformer21Seeker:
     """GGUF -> diffusers-identity keymap for the Qwen-Image-2.1 transformer.
 
-    The unsloth GGUF keeps diffusers naming under a ``model.diffusion_model.``
-    prefix but fuses each block's SwiGLU ``gate_layer``/``proj`` pair into one
-    ``img_mlp.gate_up.weight`` (gate first, up/proj second).  The wrapped
-    :class:`~darlun.engine.io.gguf_seeker.GgufSeeker` already returns tensors
-    reshaped to PyTorch layout, so this adapter only translates names and
-    splits the fused FFN weights.  Presents the same ``keys()/__contains__/
-    get()/get_many()/cache_stats()/close()`` surface, so the streaming engine
-    and :func:`_load_resident` consume it unchanged.
+    Two GGUF layouts are accepted:
+
+    - **unsloth** (``model.diffusion_model.`` prefix + fused SwiGLU
+      ``img_mlp.gate_up.weight``): the prefix is stripped and each fused FFN
+      weight is split into our separate ``gate_layer``/``proj`` pair.
+    - **bare diffusers names** (e.g. chatrlabs Qwen-Image-2.1 fine-tunes,
+      no prefix + already-separate ``gate_layer``/``proj``): an identity map.
+
+    The wrapped :class:`~darlun.engine.io.gguf_seeker.GgufSeeker` already
+    returns tensors reshaped to PyTorch layout, so this adapter only translates
+    names (and splits fused FFN weights).  Presents the same
+    ``keys()/__contains__/get()/get_many()/cache_stats()/close()`` surface, so
+    the streaming engine and :func:`_load_resident` consume it unchanged.
     """
 
     def __init__(self, inner):
         self._inner = inner
         self._remap: dict[str, tuple[str, str]] = {}
         for ckpt_key in inner.keys():
-            if not ckpt_key.startswith(_GGUF_Q21_PREFIX):
-                continue
-            our = ckpt_key[len(_GGUF_Q21_PREFIX):]
+            # strip the unsloth prefix only when it is actually present; the
+            # chatrlabs layout ships bare diffusers names and needs no strip
+            our = (
+                ckpt_key[len(_GGUF_Q21_PREFIX):]
+                if ckpt_key.startswith(_GGUF_Q21_PREFIX)
+                else ckpt_key
+            )
             if our.endswith(".img_mlp.gate_up.weight"):
                 base = our[: -len("gate_up.weight")]
                 self._remap[base + "gate_layer.weight"] = ("gate", ckpt_key)

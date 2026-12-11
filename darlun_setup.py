@@ -204,6 +204,16 @@ def cmd_setup(args, catalog) -> int:
     else:
         ram_budget = max(2.0, ram_free * HEADROOM)
     cmd += ["--vram-budget-gb", f"{vram_budget:.2f}", "--ram-budget-gb", f"{ram_budget:.2f}"]
+    # model-specific inference defaults from the catalog (steps / true-CFG scale
+    # / negative prompt) — e.g. the Uncensored Omni build wants 35 steps + CFG
+    # 5.0 with a single-space negative prompt to enable true CFG
+    defaults = model.get("defaults", {})
+    if defaults.get("steps") is not None:
+        cmd += ["--steps", str(defaults["steps"])]
+    if defaults.get("cfg_scale") is not None:
+        cmd += ["--cfg-scale", str(defaults["cfg_scale"])]
+    if defaults.get("negative_prompt") is not None:
+        cmd += ["--negative-prompt", defaults["negative_prompt"]]
     # persist the launch command so re-launching is just ./run-<model>.sh
     run_script = save_run_script(Path(__file__).resolve().parent, model["id"], model["display"], cmd)
     print(f"  saved launch script: ./{run_script.name}")

@@ -77,6 +77,39 @@ models:
       min_free_ram_gb: 4.0
     license: apache-2.0
 
+  # ── Qwen-Image-2.1 Uncensored (ChatR Labs Omni adapter, merged at LoRA
+  #    strength 1.0). Same architecture as base 2.1 (config verified identical,
+  #    GGUF tensor names == our diffusers-identity names, 297/297); the weights
+  #    are fine-tuned to drop refusals. Sampled with true CFG (see defaults).
+  - id: qwen-image-2.1-uncensored
+    display: "Qwen-Image 2.1 Uncensored"
+    summary: "ChatR Labs Omni · uncensored · 35 steps · true CFG 5.0"
+    family: qwen_image21
+    capabilities: [t2i]
+    status: ready
+    sources:
+      transformer: "chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized"  # GGUF at repo root (bare names)
+      text_encoder: "Qwen/Qwen-Image-2.1"          # same TE/VAE/processor/scheduler as base
+      vae: "Qwen/Qwen-Image-2.1"
+      processor: "Qwen/Qwen-Image-2.1"
+      scheduler: "Qwen/Qwen-Image-2.1"
+    quants:
+      - { file: "qwen-image-2.1-step90000-Q8_0.gguf",   gb: 7.69, level: q8 }
+      - { file: "qwen-image-2.1-step90000-Q6_K.gguf",   gb: 6.00, level: q6 }
+      - { file: "qwen-image-2.1-step90000-Q5_K_M.gguf", gb: 5.21, level: q5 }
+      - { file: "qwen-image-2.1-step90000-Q4_K_M.gguf", gb: 4.47, level: q4 }
+    fixed_sizes:
+      text_encoder_gb: 17.5
+      vae_gb: 1.4
+    # the Omni adapter is not few-step distilled and is meant to be sampled with
+    # true CFG; a single-space negative prompt enables CFG with a neutral branch
+    defaults: { steps: 35, cfg_scale: 5.0, resolution: 1024, negative_prompt: " " }
+    fit:
+      gpu_working_set_gb: { q8: 3.2, q6: 3.0, q5: 2.9, q4: 2.6 }
+      min_free_vram_gb: 2.0
+      min_free_ram_gb: 4.0
+    license: qwen-research   # see the repo LICENSE (not Apache-2.0)
+
   # ── Qwen-Image 1.0 (engine bit-exact + T2 real-header green; golden run
   #    pending — kept as the legacy/reference entry) ────────────────────────
   - id: qwen-image-bf16

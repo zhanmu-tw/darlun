@@ -99,7 +99,8 @@ class _SuppressCancelledMiddleware:
 def create_app(pipeline, model_name: str, *, default_steps: int = 40,
                default_cfg: float = 1.0, family: str = "qwen_image21",
                system_info: Any = None, model_dir: Any = None,
-               active_gpu: int | None = None) -> Any:
+               active_gpu: int | None = None,
+               default_negative_prompt: str | None = None) -> Any:
     """Build the FastAPI app around a loaded pipeline.
 
     ``system_info``: optional zero-arg callable returning a dict of GPU/RAM
@@ -168,7 +169,7 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
                         height=height, width=width,
                         num_inference_steps=params.get("steps") or default_steps,
                         true_cfg_scale=params.get("cfg_scale") or default_cfg,
-                        negative_prompt=params.get("negative_prompt"),
+                        negative_prompt=params.get("negative_prompt", default_negative_prompt),
                         seed=gen_seed,
                         output_type="pil",
                         progress_cb=progress_cb,

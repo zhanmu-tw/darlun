@@ -57,6 +57,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ram-budget-gb", type=float, default=8.0)
     parser.add_argument("--no-stream", action="store_true", help="load fully resident (big-GPU path)")
     parser.add_argument("--steps", type=int, default=None, help="default denoise steps")
+    parser.add_argument("--cfg-scale", type=float, default=None, help="default true-CFG scale")
+    parser.add_argument("--negative-prompt", default=None, help="default negative prompt (a single space enables true CFG)")
     parser.add_argument("--log-level", default="info")
     args = parser.parse_args(argv)
 
@@ -95,10 +97,16 @@ def main(argv: list[str] | None = None) -> int:
             stream=not args.no_stream,
         )
 
+    defaults = {}
+    if args.steps is not None:
+        defaults["default_steps"] = args.steps
+    if args.cfg_scale is not None:
+        defaults["default_cfg"] = args.cfg_scale
+    if args.negative_prompt is not None:
+        defaults["default_negative_prompt"] = args.negative_prompt
     app = create_app(pipeline, model_name=args.model_dir.name, family=family,
                      system_info=_system_info, model_dir=args.model_dir,
-                     active_gpu=args.gpu,
-                     **({"default_steps": args.steps} if args.steps else {}))
+                     active_gpu=args.gpu, **defaults)
 
     import uvicorn
 

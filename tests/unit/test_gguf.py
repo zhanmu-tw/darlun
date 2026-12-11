@@ -129,6 +129,48 @@ def test_keymap_covers_model_params():
     seeker.close()
 
 
+def test_keymap_bare_names_layout():
+    """The keymap also handles GGUF files with bare diffusers names + separate
+    gate_layer/proj (the chatrlabs layout), mapping them identity."""
+    from darlun.engine.loader import _GgufTransformer21Seeker
+
+    class _Fake:
+        def keys(self):
+            return [
+                "img_in.weight",
+                "transformer_blocks.0.img_mlp.gate_layer.weight",
+                "transformer_blocks.0.img_mlp.proj.weight",
+                "transformer_blocks.0.img_mlp.out.weight",
+                "proj_out.weight",
+            ]
+
+    adapter = _GgufTransformer21Seeker(_Fake())
+    keys = set(adapter.keys())
+    assert "img_in.weight" in keys
+    assert "transformer_blocks.0.img_mlp.gate_layer.weight" in keys
+    assert "transformer_blocks.0.img_mlp.proj.weight" in keys
+    # separate gate_layer/proj -> plain identity, no split
+    assert adapter._remap["transformer_blocks.0.img_mlp.gate_layer.weight"] == ("plain", "transformer_blocks.0.img_mlp.gate_layer.weight")
+    assert adapter._remap["transformer_blocks.0.img_mlp.proj.weight"] == ("plain", "transformer_blocks.0.img_mlp.proj.weight")
+
+
+def test_keymap_unsloth_layout_still_splits():
+    """Regression: the unsloth layout (prefix + fused gate_up) still strips the
+    prefix and splits gate_up into our separate gate_layer/proj."""
+    from darlun.engine.loader import _GgufTransformer21Seeker
+
+    class _Fake:
+        def keys(self):
+            return ["model.diffusion_model.transformer_blocks.0.img_mlp.gate_up.weight"]
+
+    adapter = _GgufTransformer21Seeker(_Fake())
+    keys = set(adapter.keys())
+    assert "transformer_blocks.0.img_mlp.gate_layer.weight" in keys
+    assert "transformer_blocks.0.img_mlp.proj.weight" in keys
+    assert adapter._remap["transformer_blocks.0.img_mlp.gate_layer.weight"] == ("gate", "model.diffusion_model.transformer_blocks.0.img_mlp.gate_up.weight")
+    assert adapter._remap["transformer_blocks.0.img_mlp.proj.weight"] == ("up", "model.diffusion_model.transformer_blocks.0.img_mlp.gate_up.weight")
+
+
 # ---------------------------------------------------------------------------
 # dequant correctness (bit-exact vs gguf.quants oracle)
 # ---------------------------------------------------------------------------
