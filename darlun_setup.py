@@ -177,7 +177,8 @@ def cmd_setup(args, catalog) -> int:
     # hardware that cannot run it. Hard floors block; fast-path shortfalls warn.
     models_dir = Path(__file__).resolve().parent / "models"
     nvme = detect_nvme(models_dir)
-    assessment = assess_requirements(model, quant, hw, nvme=nvme, gpu_free_gb=gpu_free)
+    assessment = assess_requirements(model, quant, hw, nvme=nvme,
+                                     gpu_free_gb=gpu_free, gpu_index=gpu_idx)
     print()
     print(requirements_summary(assessment))
     if not assessment.can_run:

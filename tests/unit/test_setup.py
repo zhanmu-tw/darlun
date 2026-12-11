@@ -223,8 +223,12 @@ def test_assess_scores_selected_gpu_not_best():
     # user picks a nearly-full GPU (0.5 GB) while GPU 1 is free; the gate must
     # score the SELECTED device and block, not the free one
     gpus = [GPU(0, "3090", 24.0, 0.5), GPU(1, "3090", 24.0, 23.0)]
-    a = assess_requirements(MODEL, QUANT, _hw(gpus=gpus), nvme=True, gpu_free_gb=0.5)
+    a = assess_requirements(MODEL, QUANT, _hw(gpus=gpus), nvme=True,
+                            gpu_free_gb=0.5, gpu_index=0)
     assert not a.can_run
-    assert any("free VRAM" in b for b in a.blockers)
+    blocker = next(b for b in a.blockers if "free VRAM" in b)
+    assert "GPU 0" in blocker            # names the SELECTED card, not the free one
+    assert "GPU 1" not in blocker
     # and the same box scored on GPU 1 runs fine
-    assert assess_requirements(MODEL, QUANT, _hw(gpus=gpus), nvme=True, gpu_free_gb=23.0).can_run
+    assert assess_requirements(MODEL, QUANT, _hw(gpus=gpus), nvme=True,
+                               gpu_free_gb=23.0, gpu_index=1).can_run

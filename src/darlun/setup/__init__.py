@@ -299,12 +299,12 @@ class Assessment:
 
 def assess_requirements(
     model: dict, quant: dict, hw: "Hardware", *, nvme: bool | None = True,
-    gpu_free_gb: float | None = None,
+    gpu_free_gb: float | None = None, gpu_index: int | None = None,
 ) -> Assessment:
     """Gate + guidance for the selected model/quant against measured hardware.
 
-    ``gpu_free_gb`` scores against a *specific* device (the one setup selected);
-    when None, uses the GPU with most free VRAM.
+    ``gpu_free_gb``/``gpu_index`` score against a *specific* device (the one
+    setup selected); when None, uses the GPU with most free VRAM.
     """
     fit = model.get("fit", {})
     fixed = model.get("fixed_sizes", {})
@@ -318,6 +318,7 @@ def assess_requirements(
     gpu = hw.best_gpu()
     # score against the selected device when one is given, else the freest GPU
     vram = gpu_free_gb if gpu_free_gb is not None else (gpu.free_gb if gpu else 0.0)
+    gidx = gpu_index if gpu_index is not None else (gpu.index if gpu else 0)
     ram = hw.ram_free_gb
 
     blockers: list[str] = []
@@ -334,7 +335,7 @@ def assess_requirements(
     else:
         if vram < min_vram:
             blockers.append(
-                f"GPU {gpu.index} has only {vram:.1f} GB free VRAM — below the "
+                f"GPU {gidx} has only {vram:.1f} GB free VRAM — below the "
                 f"{min_vram:.1f} GB needed to load even the streaming working set "
                 f"(VAE + one block + activations). Free VRAM or pick a smaller quant."
             )
