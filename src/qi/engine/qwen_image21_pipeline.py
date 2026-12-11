@@ -1,0 +1,314 @@
+"""Qwen-Image-2.1 text-to-image pipeline — our engine components (DESIGN.md §4).
+
+Mirrors diffusers 0.43 ``QwenImage21Pipeline`` for the base/Turbo models,
+batch size 1, image path (T=1), TEXT-TO-IMAGE first (the edit path with
+condition images lands in phase 2; the transformer already supports
+edit-shapes — proven bit-exact in the T1 oracle tests).
+
+Recipe (diffusers pipeline_qwenimage21.py, verified line by line):
+
+  prompt -> sys-prompt template (t2i) -> Qwen3VLProcessor (LEFT padding) ->
+  text encoder (PRE-final-norm hidden states — the pipeline's unnormalize
+  hook) -> masked gather + drop _drop_idx (derived from the processor's chat
+  template, NOT hardcoded) -> zero-pad -> schedule (base: dynamic-mu;
+  Turbo: explicit sample_sigmas) -> denoise loop (timestep/1000 = sigma;
+  optional true-CFG, plain combination — no norm rescale) ->
+  unpack -> latent denorm (z * std + mean, MULTIPLICATION unlike 1.0's
+  division-by-reciprocal) -> VAE decode (clamped, RGBA 4-channel) -> post.
+
+Seeding contract: ``seed`` creates a CPU generator; noise is drawn on CPU and
+moved to the device (diffusers' randn_tensor CPU-generator path), so identical
+seeds are reproducible across machines.
+
+No KV cache in this port: diffusers documents cache on/off as ULP-level
+different in reduced precision ("fix a sample by fixing this flag"), so the
+oracle tests run diffusers with use_kv_cache=False. The cache lands with M2.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+import torch
+
+from qi.engine.models.sampler.flow_match_euler import FlowMatchEulerSchedule
+
+logger = logging.getLogger("qi.engine")
+
+# diffusers QwenImage21Pipeline.__init__ — verbatim
+SYS_PROMPT = "Comprehend and analyze the provided prompt."
+PROMPT_TEMPLATE_T2I = (
+    f"<|im_start|>system\n{SYS_PROMPT}<|im_end|>\n"
+    f"<|im_start|>user\n{{}}<|im_end|>\n"
+    f"<|im_start|>assistant\n"
+)
+
+
+class QiQwenImage21Pipeline:
+    """End-to-end Qwen-Image-2.1 T2I pipeline over our engine's model modules."""
+
+    def __init__(
+        self,
+        transformer,
+        text_encoder,
+        processor,
+        vae,
+        schedule: FlowMatchEulerSchedule | None = None,
+        sample_sigmas: list[float] | None = None,
+        device: str | torch.device = "cpu",
+    ):
+        self.transformer = transformer
+        self.text_encoder = text_encoder
+        self.processor = processor
+        self.vae = vae
+        self.schedule = schedule if schedule is not None else FlowMatchEulerSchedule()
+        self.sample_sigmas = sample_sigmas
+        self.device = torch.device(device)
+
+        # recipe constants derived from the processor (not hardcoded — they
+        # track the processor's chat template, as diffusers does)
+        sys_message = [{"role": "system", "content": [{"type": "text", "text": SYS_PROMPT}]}]
+        sys_tokens = processor.apply_chat_template(sys_message, tokenize=True, return_dict=False)
+        self._drop_idx = len(sys_tokens[0])
+        self._img_token_id = processor.tokenizer.encode("<|image_pad|>")[0]
+
+    @classmethod
+    def from_pretrained(
+        cls,
+        model_dir: str,
+        *,
+        device: str | torch.device = "cpu",
+        dtype: torch.dtype = torch.bfloat16,
+        vram_budget_gb: float = 8.0,
+        ram_budget_gb: float = 8.0,
+        stream: bool = True,
+        processor=None,
+    ) -> "QiQwenImage21Pipeline":
+        """Assemble from a Qwen-Image-2.1 diffusers-format model directory.
+
+        Expects ``transformer/``, ``text_encoder/``, ``vae/``, ``processor/``,
+        ``scheduler/scheduler_config.json`` and ``model_index.json`` (the
+        official Qwen/Qwen-Image-2.1[-Turbo] layout; GGUF transformer weights
+        work too — the loader picks the seeker by file type).
+        """
+        from qi.engine import loader
+
+        model_dir = Path(model_dir)
+        device = torch.device(device)
+        ram_budget_bytes = int(ram_budget_gb * 1e9)
+
+        transformer = loader.load_transformer21(
+            model_dir / "transformer",
+            device=device, dtype=dtype, ram_budget_bytes=ram_budget_bytes, stream=stream,
+        )
+        text_encoder = loader.load_text_encoder21(
+            model_dir / "text_encoder",
+            device=device, dtype=dtype, ram_budget_bytes=ram_budget_bytes, stream=stream,
+        )
+        vae = loader.load_vae21(model_dir / "vae", device=device, dtype=dtype)
+
+        if processor is None:
+            from transformers import AutoProcessor
+
+            processor = AutoProcessor.from_pretrained(str(model_dir / "processor"))
+
+        schedule_cfg = {}
+        sched_path = model_dir / "scheduler" / "scheduler_config.json"
+        if sched_path.exists():
+            schedule_cfg = json.loads(sched_path.read_text())
+        sample_sigmas = None
+        index_path = model_dir / "model_index.json"
+        if index_path.exists():
+            sample_sigmas = json.loads(index_path.read_text()).get("sample_sigmas") or None
+
+        pipe = cls(
+            transformer, text_encoder, processor, vae,
+            schedule=FlowMatchEulerSchedule.from_config_dict(schedule_cfg) if schedule_cfg else None,
+            sample_sigmas=sample_sigmas,
+            device=device,
+        )
+        return pipe
+
+    # -- latents packing (diffusers _pack_latents / _unpack_latents, verbatim) --
+
+    @staticmethod
+    def _pack_latents(latents: torch.Tensor) -> torch.Tensor:
+        # 2.1 consumes latents unpatched: packing is a plain spatial flatten
+        b, _, c, h, w = latents.shape
+        return latents.view(b, c, h * w).transpose(1, 2)
+
+    @staticmethod
+    def _unpack_latents(latents: torch.Tensor, height: int, width: int, vae_scale: int) -> torch.Tensor:
+        b, _, c = latents.shape
+        height = 2 * (int(height) // (vae_scale * 2))
+        width = 2 * (int(width) // (vae_scale * 2))
+        return latents.transpose(1, 2).reshape(b, c, 1, height, width)
+
+    # -- postprocess -----------------------------------------------------------
+
+    @staticmethod
+    def _to_pil(image: torch.Tensor) -> list:
+        """(B, 4, H, W) float [-1,1] RGBA -> list[PIL.Image] (RGBA uint8)."""
+        from PIL import Image
+
+        images = (image * 0.5 + 0.5).clamp(0, 1)
+        images = images.permute(0, 2, 3, 1).cpu().numpy()
+        images = (images * 255).round().astype("uint8")
+        return [Image.fromarray(img) for img in images]
+
+    # -- prompt encoding (diffusers _get_qwen_prompt_embeds, T2I path) ----------
+
+    def _encode_prompt(self, prompt: str, device: torch.device, dtype: torch.dtype):
+        """Returns (prompt_embeds (B, L, H), mask (B, L) or None, image_pad_mask (B, L) bool)."""
+        # Qwen has no bos token: an empty string leaves the encoder nothing to read
+        p = " " if not prompt else prompt
+        txt = [PROMPT_TEMPLATE_T2I.format(p)]
+        model_inputs = self.processor(
+            txt, padding=True, padding_side="left", return_tensors="pt"
+        ).to(device)
+
+        # pre-final-norm hidden states (our TE's default output convention)
+        hidden = self.text_encoder(model_inputs.input_ids, model_inputs.attention_mask)
+
+        # per-sequence valid-token gather (masked extract), then drop the
+        # system-role prefix (length derived from the processor's chat template)
+        bool_mask = model_inputs.attention_mask.bool()
+        valid_lengths = bool_mask.sum(dim=1)
+        selected = hidden[bool_mask]
+        split = torch.split(selected, valid_lengths.tolist(), dim=0)
+        split = [e[self._drop_idx:] for e in split]
+
+        sample_ids = model_inputs.input_ids[bool_mask]
+        id_split = torch.split(sample_ids, valid_lengths.tolist(), dim=0)
+        image_pad_list = [(e[self._drop_idx:] == self._img_token_id) for e in id_split]
+
+        attn_mask_list = [torch.ones(e.size(0), dtype=torch.long, device=e.device) for e in split]
+        max_len = max(e.size(0) for e in split)
+        prompt_embeds = torch.stack(
+            [torch.cat([u, u.new_zeros(max_len - u.size(0), u.size(1))]) for u in split]
+        )
+        encoder_attention_mask = torch.stack(
+            [torch.cat([u, u.new_zeros(max_len - u.size(0))]) for u in attn_mask_list]
+        )
+        image_pad_mask = torch.stack(
+            [torch.cat([u, u.new_zeros(max_len - u.size(0))]) for u in image_pad_list]
+        )
+
+        # a mask that carries no information is dropped (attention backends
+        # reject it; diffusers does the same)
+        if encoder_attention_mask.all():
+            encoder_attention_mask = None
+
+        return (
+            prompt_embeds.to(dtype=dtype, device=device),
+            encoder_attention_mask,
+            image_pad_mask.to(device),
+        )
+
+    # -- main entry (T2I) -------------------------------------------------------
+
+    def generate(
+        self,
+        prompt: str,
+        *,
+        negative_prompt: str | None = None,
+        height: int = 1024,
+        width: int = 1024,
+        num_inference_steps: int = 40,
+        true_cfg_scale: float = 1.0,
+        seed: int | None = None,
+        output_type: Literal["pt", "pil"] = "pt",
+    ) -> torch.Tensor | list:
+        """Text-to-image. ``output_type='pt'``: raw decoded tensor (B, 4, H, W)
+        clamped [-1,1] (RGBA). ``'pil'``: list of RGBA PIL images.
+        """
+        vae_scale = self.vae.spatial_compression_ratio
+        if height % (vae_scale * 2) != 0 or width % (vae_scale * 2) != 0:
+            raise ValueError(
+                f"height/width must be divisible by {vae_scale * 2}; got {height}x{width}"
+            )
+        device = self.device
+
+        # latents dtype follows the text encoder (diffusers: prompt_embeds.dtype)
+        enc_dtype = next(self.text_encoder.parameters()).dtype
+
+        # 1. prompt embeds
+        prompt_embeds, prompt_mask, image_pad_mask = self._encode_prompt(prompt, device, enc_dtype)
+        do_true_cfg = true_cfg_scale > 1 and negative_prompt is not None
+        neg_embeds = neg_mask = neg_image_pad = None
+        if do_true_cfg:
+            neg_embeds, neg_mask, neg_image_pad = self._encode_prompt(negative_prompt, device, enc_dtype)
+
+        # 2. initial latents: packed noise, CPU-generator for reproducibility
+        num_channels_latents = self.transformer.in_channels
+        h_lat = 2 * (height // (vae_scale * 2))
+        w_lat = 2 * (width // (vae_scale * 2))
+        generator = torch.Generator(device="cpu")
+        if seed is not None:
+            generator.manual_seed(seed)
+        latents = torch.randn(
+            (1, 1, num_channels_latents, h_lat, w_lat),
+            generator=generator, device="cpu", dtype=enc_dtype,
+        ).to(device)
+        latents = self._pack_latents(latents)
+
+        # 3. joint-sequence layout: img_shapes + img_mask (target slots appended).
+        # Each guidance branch carries its OWN img_mask — the negative prompt's
+        # text length differs, so its image_pad_mask (and thus the joint mask)
+        # differs (diffusers appends target slots per branch).
+        img_shapes = [[(1, height // vae_scale, width // vae_scale)]]
+        target_slots = latents.shape[1] // 4
+        img_mask = torch.cat([image_pad_mask, image_pad_mask.new_ones(1, target_slots)], dim=1)
+        neg_img_mask = None
+        if do_true_cfg:
+            neg_img_mask = torch.cat(
+                [neg_image_pad, neg_image_pad.new_ones(1, target_slots)], dim=1
+            )
+
+        # 4. schedule: Turbo's explicit sample_sigmas win; else dynamic-mu grid
+        image_seq_len = latents.shape[1]
+        if self.sample_sigmas:
+            timesteps, sigmas = self.schedule.set_timesteps(sigmas=self.sample_sigmas, device=device)
+            num_inference_steps = len(timesteps)
+        else:
+            timesteps, sigmas = self.schedule.set_timesteps(
+                num_inference_steps, image_seq_len, device=device
+            )
+
+        # 5. denoise loop
+        for i in range(num_inference_steps):
+            timestep = timesteps[i].expand(1).to(latents.dtype)
+            noise_pred = self.transformer(
+                latents, prompt_embeds, timestep / 1000, img_shapes, img_mask, prompt_mask
+            )
+            noise_pred = noise_pred[:, -latents.shape[1]:]
+            if do_true_cfg:
+                neg_pred = self.transformer(
+                    latents, neg_embeds, timestep / 1000, img_shapes, neg_img_mask, neg_mask
+                )
+                neg_pred = neg_pred[:, -latents.shape[1]:]
+                # 2.1 true-CFG: plain combination, NO per-token norm rescale
+                noise_pred = neg_pred + true_cfg_scale * (noise_pred - neg_pred)
+            latents = self.schedule.step(noise_pred, latents, sigmas[i], sigmas[i + 1])
+
+        # 6. decode: unpack -> denorm (z * std + mean, MULTIPLICATION — unlike
+        # 1.0's division-by-reciprocal) -> VAE
+        latents = self._unpack_latents(latents, height, width, vae_scale)
+        latents = latents.to(next(self.vae.parameters()).dtype)
+        z_dim = self.vae.z_dim
+        mean = (
+            torch.tensor(self.vae.latents_mean).view(1, z_dim, 1, 1, 1).to(latents.device, latents.dtype)
+        )
+        std = (
+            torch.tensor(self.vae.latents_std).view(1, z_dim, 1, 1, 1).to(latents.device, latents.dtype)
+        )
+        latents = latents * std + mean
+        image = self.vae.decode(latents)[:, :, 0]
+
+        if output_type == "pt":
+            return image
+        return self._to_pil(image)

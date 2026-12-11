@@ -80,3 +80,53 @@ def test_euler_step_matches_diffusers():
         model_output, sample, ref.sigmas[2], ref.sigmas[3]
     )
     assert_bit_exact({"prev": ref_out}, {"prev": our_out}, context="euler step")
+
+
+# Qwen/Qwen-Image-2.1-Turbo scheduler_config.json + model_index sample_sigmas
+TURBO_SCHED_CFG = dict(
+    num_train_timesteps=1000,
+    shift=1.0,
+    shift_terminal=None,
+    base_image_seq_len=256,
+    max_image_seq_len=8192,
+    base_shift=0.5,
+    max_shift=0.9,
+    use_dynamic_shifting=False,
+    time_shift_type="exponential",
+    invert_sigmas=False,
+    use_karras_sigmas=False,
+    use_exponential_sigmas=False,
+    use_beta_sigmas=False,
+    stochastic_sampling=False,
+)
+TURBO_SIGMAS = [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568]
+
+
+def test_turbo_explicit_sigmas_bit_exact():
+    """2.1-Turbo path: explicit sample_sigmas grid, static shift, no terminal stretch."""
+    ref = FlowMatchEulerDiscreteScheduler.from_config(TURBO_SCHED_CFG)
+    ref.set_timesteps(sigmas=TURBO_SIGMAS)
+
+    our_timesteps, our_sigmas = FlowMatchEulerSchedule.from_config_dict(TURBO_SCHED_CFG).set_timesteps(
+        sigmas=TURBO_SIGMAS
+    )
+
+    assert our_sigmas.shape == ref.sigmas.shape == (len(TURBO_SIGMAS) + 1,)
+    assert_bit_exact(
+        {"timesteps": ref.timesteps}, {"timesteps": our_timesteps}, context="turbo timesteps"
+    )
+    assert_bit_exact({"sigmas": ref.sigmas}, {"sigmas": our_sigmas}, context="turbo sigmas")
+    # terminal 0 appended
+    assert our_sigmas[-1].item() == 0.0
+
+
+def test_turbo_static_shift_nonidentity():
+    """shift != 1.0 applies diffusers' static shift formula on explicit sigmas."""
+    cfg = dict(TURBO_SCHED_CFG, shift=1.5)
+    ref = FlowMatchEulerDiscreteScheduler.from_config(cfg)
+    ref.set_timesteps(sigmas=TURBO_SIGMAS)
+
+    our_timesteps, our_sigmas = FlowMatchEulerSchedule.from_config_dict(cfg).set_timesteps(
+        sigmas=TURBO_SIGMAS
+    )
+    assert_bit_exact({"sigmas": ref.sigmas}, {"sigmas": our_sigmas}, context="turbo shifted sigmas")

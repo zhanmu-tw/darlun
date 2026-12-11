@@ -204,3 +204,121 @@ def load_tokenizer(directory: str | Path):
     from transformers import AutoTokenizer
 
     return AutoTokenizer.from_pretrained(str(directory))
+
+
+# ---------------------------------------------------------------------------
+# Qwen-Image-2.1 (DESIGN.md §4 — single-stream transformer, Qwen3-VL TE,
+# RGBA Wan-family VAE). Same streaming pattern as above; the seeker factory
+# picks GGUF (unsloth quants — the product path) or safetensors automatically.
+# ---------------------------------------------------------------------------
+
+
+def _make_seeker(directory: Path, ram_budget_bytes: int, remap: dict[str, str] | None = None):
+    """GGUF when *.gguf files are present, else safetensors; optional remap."""
+    gguf_files = sorted(directory.glob("*.gguf"))
+    if gguf_files:
+        from qi.engine.io.gguf_seeker import GgufSeeker
+
+        seeker = GgufSeeker(gguf_files, ram_budget_bytes=ram_budget_bytes)
+    else:
+        seeker = SafetensorsSeeker(directory, ram_budget_bytes=ram_budget_bytes)
+    if remap is not None:
+        seeker = RemappedSeeker(seeker, remap)
+    return seeker
+
+
+def _load_resident(model: nn.Module, seeker) -> nn.Module:
+    """Full-resident load through any seeker (big-GPU path / testing)."""
+    sd = {k: seeker.get(k) for k, _ in model.named_parameters()}
+    model.load_state_dict(sd, strict=True)
+    return model
+
+
+def load_transformer21(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.bfloat16,
+    ram_budget_bytes: int = 0,
+    stream: bool = True,
+    keymap: dict[str, str] | None = None,
+) -> nn.Module:
+    """QwenImage21Transformer from a diffusers-format or GGUF directory.
+
+    ``keymap``: checkpoint_key -> our_key translation for non-identity
+    checkpoints (GGUF layouts); None = identity (diffusers safetensors).
+    """
+    from qi.engine.models.qwen_image21.transformer import QwenImage21Transformer
+
+    directory = Path(directory)
+    config = _load_config(directory)
+    # keymap direction: our loader convention is our_key -> checkpoint_key
+    remap = {our: ck for ck, our in keymap.items()} if keymap else None
+
+    if not stream:
+        model = _construct(QwenImage21Transformer, config, meta=False)
+        seeker = _make_seeker(directory, ram_budget_bytes, remap)
+        return _load_resident(model, seeker).to(device=device, dtype=dtype).eval()
+
+    model = _construct(QwenImage21Transformer, config, meta=True)
+    seeker = _make_seeker(directory, ram_budget_bytes, remap)
+    streamer = NaiveBlockStreamer(
+        model, seeker, stream_prefixes=("transformer_blocks.",), device=device, dtype=dtype
+    )
+    streamer.model.eval()
+    return streamer.model
+
+
+def load_text_encoder21(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.bfloat16,
+    ram_budget_bytes: int = 0,
+    stream: bool = True,
+) -> nn.Module:
+    """Qwen3VLTextEncoder from a transformers-format directory (checkpoint keys
+    carry the ``model.language_model.`` prefix; visual/lm_head are skipped)."""
+    from qi.engine.models.text_encoder.qwen3vl import Qwen3VLTextEncoder
+
+    directory = Path(directory)
+    config = _load_config(directory)
+    text_config = config.get("text_config", config)
+
+    if not stream:
+        model = _construct(Qwen3VLTextEncoder, text_config, meta=False)
+        seeker = _make_seeker(directory, ram_budget_bytes)
+        remap = _text_encoder_remap(seeker.keys(), [k for k, _ in model.named_parameters()])
+        return _load_resident(model, RemappedSeeker(seeker, remap)).to(device=device, dtype=dtype).eval()
+
+    model = _construct(Qwen3VLTextEncoder, text_config, meta=True)
+    seeker = _make_seeker(directory, ram_budget_bytes)
+    remap = _text_encoder_remap(seeker.keys(), [k for k, _ in model.named_parameters()])
+    streamer = NaiveBlockStreamer(
+        model,
+        RemappedSeeker(seeker, remap),
+        stream_prefixes=("layers.",),
+        device=device,
+        dtype=dtype,
+    )
+    streamer.model.eval()
+    return streamer.model
+
+
+def load_vae21(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.bfloat16,
+) -> nn.Module:
+    """QwenImage21VAE — always resident (RGBA Wan-family, ~1.4 GB bf16)."""
+    from qi.engine.models.vae.qwen_image21_vae import QwenImage21VAE
+
+    directory = Path(directory)
+    config = _load_config(directory)
+    model = QwenImage21VAE.from_config_dict(config)
+    sd = {}
+    for st_file in sorted(directory.glob("*.safetensors")):
+        sd.update(load_file(str(st_file), device="cpu"))
+    model.load_state_dict(sd, strict=True)
+    return model.to(device=device, dtype=dtype).eval()
