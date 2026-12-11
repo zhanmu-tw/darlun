@@ -235,6 +235,22 @@ def main(argv: list[str] | None = None) -> int:
     catalog = load_catalog()
     if args.check:
         return cmd_check(catalog)
+
+    # no flags and already configured -> point at the saved run script instead
+    # of re-running the whole setup (./setup.sh --setup forces a reconfigure)
+    explicit = (
+        args.yes or args.model or args.quant or args.gpu is not None
+        or args.port is not None or args.host or args.vram_budget_gb is not None
+        or args.ram_budget_gb is not None or args.no_launch
+    )
+    if not args.setup and not explicit:
+        scripts = sorted(Path(__file__).resolve().parent.glob("run-*.sh"))
+        if scripts:
+            print("already configured — launch with:")
+            for s in scripts:
+                print(f"  ./{s.name}")
+            print("re-run the guided setup with: ./setup.sh --setup")
+            return 0
     return cmd_setup(args, catalog)
 
 
