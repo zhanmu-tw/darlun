@@ -139,6 +139,7 @@ class DarlunQwenImagePipeline:
 
     # -- main entry --
 
+    @torch.inference_mode()
     def generate(
         self,
         prompt: str,

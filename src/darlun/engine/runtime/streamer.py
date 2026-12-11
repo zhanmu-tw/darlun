@@ -210,6 +210,13 @@ class NaiveBlockStreamer:
     def pinned_param_bytes(self) -> int:
         return sum(t.numel() * t.element_size() for t in self._pinned.values())
 
+    @property
+    def fully_pinned(self) -> bool:
+        """True when every block is in the pin set (no streamed blocks), i.e.
+        the whole model is VRAM-resident and the seeker's RAM cache is
+        redundant."""
+        return not self._specs
+
     def release_resident_refs(self) -> None:
         """Drop the streamer's references to resident tensors (their only
         remaining owners are the module parameters). Lets a caller move the

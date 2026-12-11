@@ -13,6 +13,7 @@ import json
 import logging
 import sys
 import os
+import time
 from pathlib import Path
 
 logger = logging.getLogger("darlun.server")
@@ -46,6 +47,70 @@ def _system_info():
     return detect_hardware()
 
 
+def _benchmark(pipeline, *, gpu: int, size: int, steps: int | None,
+               cfg_scale: float | None, negative_prompt: str | None) -> dict:
+    """Run one generation and report phase timings + GPU co-tenant status.
+
+    This is Phase 0 of the perf plan: an honest "where does the time go" split
+    (encode/denoise/decode) that flags contaminated timings up front.
+    """
+    from darlun.engine.runtime.profiling import PhaseTimer, co_tenant, scan_gpus
+
+    gpus = scan_gpus()
+    target = next((g for g in gpus if g.index == gpu), None)
+    freest = max(gpus, key=lambda g: g.free_gb) if gpus else None
+
+    timer = PhaseTimer()
+    kwargs = {
+        "prompt": "a red apple on a wooden table, studio lighting",
+        "height": size,
+        "width": size,
+        "output_type": "pil",
+        "progress_cb": timer,
+    }
+    if steps is not None:
+        kwargs["num_inference_steps"] = steps
+    if cfg_scale is not None:
+        kwargs["true_cfg_scale"] = cfg_scale
+    if negative_prompt is not None:
+        kwargs["negative_prompt"] = negative_prompt
+
+    t0 = time.perf_counter()
+    pipeline.generate(**kwargs)
+    wall = time.perf_counter() - t0
+    phases = timer.finish()
+
+    return {
+        "wall_s": round(wall, 2),
+        "phases": {k: round(v, 2) for k, v in phases.items()},
+        "gpu": {
+            "index": gpu,
+            "free_gb": round(target.free_gb, 2) if target else None,
+            "clean": target.clean if target else None,
+        },
+        "freest_gpu": freest.index if freest else None,
+        "co_tenant": co_tenant(target) if target else [],
+    }
+
+
+def _print_benchmark(result: dict) -> None:
+    print("\n=== Darlun benchmark ===")
+    print(f"wall-clock: {result['wall_s']}s")
+    total = sum(result["phases"].values()) or 1.0
+    for phase, secs in result["phases"].items():
+        print(f"  {phase:<10} {secs:>6.2f}s  ({100 * secs / total:4.1f}%)")
+    g = result["gpu"]
+    if g["clean"]:
+        print(f"GPU {g['index']}: clean ({g['free_gb']} GB free) — timings uncontaminated")
+    elif g["clean"] is False:
+        procs = ", ".join(f"{p['name']}({p['mem_gb']:.1f} GB)" for p in result["co_tenant"]) or "unknown"
+        print(f"GPU {g['index']}: BUSY ({g['free_gb']} GB free; co-tenant: {procs})")
+        print(f"  -> timings are CONTAMINATED; re-run on GPU {result['freest_gpu']} (freest) for honest numbers")
+    else:
+        print("GPU: nvidia-smi unavailable (CPU run?)")
+    print("===========================\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="darlun-server", description="Darlun image generation server")
     parser.add_argument("--model-dir", required=True, type=Path)
@@ -60,6 +125,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cfg-scale", type=float, default=None, help="default true-CFG scale")
     parser.add_argument("--negative-prompt", default=None, help="default negative prompt (a single space enables true CFG)")
     parser.add_argument("--max-size", type=int, default=1024, help="max output dimension in px (decode memory scales with resolution^2)")
+    parser.add_argument("--profile", action="store_true", help="run one benchmark generation, report phase timings + co-tenant status, then exit")
+    parser.add_argument("--profile-size", type=int, default=1024, help="benchmark image size (px)")
+    parser.add_argument("--profile-steps", type=int, default=None, help="benchmark denoise steps (default: model default)")
+    parser.add_argument("--profile-out", type=Path, default=None, help="write benchmark JSON to this path")
     parser.add_argument("--log-level", default="info")
     args = parser.parse_args(argv)
 
@@ -105,6 +174,17 @@ def main(argv: list[str] | None = None) -> int:
         defaults["default_cfg"] = args.cfg_scale
     if args.negative_prompt is not None:
         defaults["default_negative_prompt"] = args.negative_prompt
+
+    if args.profile:
+        result = _benchmark(pipeline, gpu=args.gpu, size=args.profile_size,
+                            steps=args.profile_steps, cfg_scale=args.cfg_scale,
+                            negative_prompt=args.negative_prompt)
+        _print_benchmark(result)
+        if args.profile_out:
+            args.profile_out.write_text(json.dumps(result, indent=2))
+            logger.info("benchmark JSON written to %s", args.profile_out)
+        return 0
+
     app = create_app(pipeline, model_name=args.model_dir.name, family=family,
                      system_info=_system_info, model_dir=args.model_dir,
                      active_gpu=args.gpu, max_dimension=args.max_size, **defaults)

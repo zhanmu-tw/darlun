@@ -306,6 +306,9 @@ class _GgufTransformer21Seeker:
     def warm(self):
         self._inner.warm()
 
+    def clear_cache(self):
+        self._inner.clear_cache()
+
     def close(self):
         self._inner.close()
 
@@ -361,10 +364,15 @@ def load_transformer21(
     )
     streamer.model.eval()
     streamer.model._streamer = streamer  # lets the pipeline offload/onload resident tensors
-    # pre-load the packed transformer weights into the RAM cache so the first
-    # denoise step starts warm (disk is read once, at startup)
     if ram_budget_bytes > 0:
-        seeker.warm()
+        if streamer.fully_pinned:
+            # every block is VRAM-resident, so the CPU-side RAM cache is
+            # redundant. Free it so the text encoder (loaded next) can use the
+            # RAM budget instead of faulting 17.5 GB from disk per prompt.
+            seeker.clear_cache()
+        else:
+            # streamed blocks re-read per step: pre-load them into RAM once
+            seeker.warm()
     return streamer.model
 
 
@@ -393,15 +401,23 @@ def load_text_encoder21(
     model = _construct(Qwen3VLTextEncoder, text_config, meta=True)
     seeker = _make_seeker(directory, ram_budget_bytes)
     remap = _text_encoder_remap(seeker.keys(), [k for k, _ in model.named_parameters()])
+    remapped = RemappedSeeker(seeker, remap)
     streamer = NaiveBlockStreamer(
         model,
-        RemappedSeeker(seeker, remap),
+        remapped,
         stream_prefixes=("layers.",),
         device=device,
         dtype=dtype,
     )
     streamer.model.eval()
     streamer.model._streamer = streamer  # lets the pipeline offload/onload resident tensors
+    if ram_budget_bytes > 0:
+        # Pre-read the USED text-encoder weights into owned RAM so prompt
+        # encoding doesn't fault 17.5 GB from disk on every generation (the
+        # transformer already released its redundant cache when fully pinned).
+        # warm() targets the remapped keys, skipping the unused visual tower
+        # and lm_head.
+        remapped.warm()
     return streamer.model
 
 

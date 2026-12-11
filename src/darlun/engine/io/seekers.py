@@ -134,9 +134,34 @@ class SafetensorsSeeker:
     ) -> dict[str, torch.Tensor]:
         return {k: self.get(k, device=device, dtype=dtype) for k in keys}
 
-    def warm(self) -> None:
-        """No-op: safetensors weights are memory-mapped, so the OS page cache
-        handles warming naturally (and the model is read once at load anyway)."""
+    def warm(self, keys: Iterable[str] | None = None) -> None:
+        """Pre-read weights into owned RAM, so generation never faults file
+        pages in from disk.
+
+        The mmap'd safetensors view returned by ``get()`` is file-backed and
+        evictable: under RAM pressure the OS drops it and the next access
+        re-reads from NVMe. ``warm()`` clones each tensor into anonymous RAM
+        (immune to page-cache eviction), bounded by ``ram_budget_bytes``. A
+        budget of 0 leaves warming to the OS page cache.
+
+        ``keys`` restricts warming to a subset (e.g. the remapped keys a
+        consumer actually uses, skipping a skipped visual tower / lm_head).
+        """
+        if self.ram_budget_bytes <= 0:
+            return
+        target = self._keymap if keys is None else {k: self._keymap[k] for k in keys if k in self._keymap}
+        for key, path in target.items():
+            if key in self._cache:
+                continue
+            # clone() forces the bytes out of the mmap into owned RAM
+            tensor = self._handle(path).get_tensor(key).clone()
+            self._cache_put(key, tensor)
+
+    def clear_cache(self) -> None:
+        """Drop the RAM cache (free the bytes); keymap and file handles stay
+        open so weights can still be re-read on demand."""
+        self._cache.clear()
+        self._cache_bytes = 0
 
     def _cache_put(self, key: str, tensor: torch.Tensor) -> None:
         self._cache[key] = tensor
@@ -195,9 +220,17 @@ class RemappedSeeker:
     def cache_stats(self):
         return self._inner.cache_stats()
 
-    def warm(self):
-        if hasattr(self._inner, "warm"):
-            self._inner.warm()
+    def warm(self, keys=None):
+        inner = getattr(self, "_inner", None)
+        if inner is None or not hasattr(inner, "warm"):
+            return
+        # warm only the checkpoint keys we actually use (skip a skipped
+        # visual tower / lm_head), not the whole underlying keymap
+        inner.warm(list(self._remap.values()) if keys is None else keys)
+
+    def clear_cache(self):
+        if hasattr(self._inner, "clear_cache"):
+            self._inner.clear_cache()
 
     def close(self):
         self._inner.close()

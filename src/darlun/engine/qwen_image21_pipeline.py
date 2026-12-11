@@ -337,6 +337,7 @@ class DarlunQwenImage21Pipeline:
 
     # -- main entry (T2I) -------------------------------------------------------
 
+    @torch.inference_mode()
     def generate(
         self,
         prompt: str,

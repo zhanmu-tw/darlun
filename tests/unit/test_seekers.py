@@ -71,6 +71,59 @@ def test_missing_key_raises(tmp_path):
         SafetensorsSeeker(tmp_path).get("nope")
 
 
+def test_warm_preloads_into_cache(tmp_path):
+    """warm() eagerly reads every weight into the RAM cache (owned bytes)."""
+    sd = {f"w{i}": torch.randn(8) for i in range(4)}
+    save_file(sd, tmp_path / "m.safetensors")
+    seeker = SafetensorsSeeker(tmp_path, ram_budget_bytes=1 << 20)
+    seeker.warm()
+    stats = seeker.cache_stats()
+    assert stats["entries"] == 4
+    assert stats["misses"] == 0  # warm doesn't count as generation-time I/O
+    for k, v in sd.items():
+        assert torch.equal(seeker.get(k), v)
+
+
+def test_warm_is_noop_without_budget(tmp_path):
+    save_file({"a": torch.randn(4)}, tmp_path / "m.safetensors")
+    seeker = SafetensorsSeeker(tmp_path, ram_budget_bytes=0)
+    seeker.warm()
+    assert seeker.cache_stats()["entries"] == 0
+
+
+def test_clear_cache_frees_but_keeps_readable(tmp_path):
+    """clear_cache() drops the RAM cache; keys and handles stay usable."""
+    sd = {"a": torch.randn(4), "b": torch.randn(4)}
+    save_file(sd, tmp_path / "m.safetensors")
+    seeker = SafetensorsSeeker(tmp_path, ram_budget_bytes=1 << 20)
+    seeker.get("a")
+    assert seeker.cache_stats()["entries"] == 1
+    seeker.clear_cache()
+    assert seeker.cache_stats()["entries"] == 0
+    assert seeker.cache_stats()["bytes"] == 0
+    # still readable after clearing (keymap + handles intact)
+    assert torch.equal(seeker.get("b"), sd["b"])
+
+
+def test_remapped_warm_skips_unused_keys(tmp_path):
+    """RemappedSeeker.warm() pre-reads only the keys it exposes, skipping a
+    skipped visual tower / lm_head (which we never use)."""
+    sd = {
+        "model.layers.0.w": torch.randn(4),
+        "model.visual.blocks.0.weight": torch.randn(8),
+        "lm_head.weight": torch.randn(8),
+    }
+    save_file(sd, tmp_path / "m.safetensors")
+    inner = SafetensorsSeeker(tmp_path, ram_budget_bytes=1 << 20)
+    remapped = RemappedSeeker(inner, {"layers.0.w": "model.layers.0.w"})
+    remapped.warm()
+    stats = inner.cache_stats()
+    assert stats["entries"] == 1  # only the used layer warmed
+    assert "model.layers.0.w" in inner._cache
+    assert "model.visual.blocks.0.weight" not in inner._cache
+    assert "lm_head.weight" not in inner._cache
+
+
 def test_remapped_seeker_translates_and_hides(tmp_path):
     sd = {
         "model.layers.0.w": torch.randn(2),

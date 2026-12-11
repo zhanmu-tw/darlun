@@ -136,18 +136,21 @@ class GgufSeeker:
     ) -> dict[str, torch.Tensor]:
         return {k: self.get(k, device=device, dtype=dtype) for k in keys}
 
-    def warm(self) -> None:
-        """Pre-read all packed weights into the RAM cache (bounded by budget).
+    def warm(self, keys: Iterable[str] | None = None) -> None:
+        """Pre-read packed weights into the RAM cache (bounded by budget).
 
         Moves the one-time disk read from the first denoise step to server
         startup, so every image starts warm. Fills RAM with the PACKED model
         (~7.6 GB for Q8_0), not the dequantized bf16 (which stays on-GPU).
         Does not touch the I/O counters — this is startup pre-load, not
         generation-time streaming. No-op when the budget is 0.
+
+        ``keys`` restricts warming to a subset (all keys when omitted).
         """
         if self.ram_budget_bytes <= 0:
             return
-        for key, (path, info) in self._keymap.items():
+        target = self._keymap if keys is None else {k: self._keymap[k] for k in keys if k in self._keymap}
+        for key, (path, info) in target.items():
             if key in self._cache:
                 continue
             packed = self._handle(path).read_packed(info)
@@ -201,6 +204,12 @@ class GgufSeeker:
             "budget": self.ram_budget_bytes,
             **self._counters,
         }
+
+    def clear_cache(self) -> None:
+        """Drop the packed RAM cache (free the bytes); keymap and file handles
+        stay open so weights can still be re-read on demand."""
+        self._cache.clear()
+        self._cache_bytes = 0
 
     def close(self) -> None:
         for h in self._handles.values():

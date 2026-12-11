@@ -135,6 +135,26 @@ def test_pin_set_all_blocks_resident(tmp_path):
     assert_bit_exact({"out": ref_out}, {"out": our_out}, context="pin-all bit-exact")
 
 
+def test_fully_pinned_flag(tmp_path):
+    """fully_pinned is True only when no block is streamed."""
+    from darlun.engine.runtime.streamer import _PIN_HEADROOM_BYTES
+
+    _write_weights(tmp_path)
+    seeker = SafetensorsSeeker(tmp_path)
+    model = _meta_model(tmp_path)
+
+    all_pinned = NaiveBlockStreamer(
+        model, seeker, stream_prefixes=("transformer_blocks.",), vram_budget_bytes=10 * 2**30,
+    )
+    assert all_pinned.fully_pinned is True
+
+    model2 = _meta_model(tmp_path)
+    partial = NaiveBlockStreamer(
+        model2, seeker, stream_prefixes=("transformer_blocks.",), vram_budget_bytes=0,
+    )
+    assert partial.fully_pinned is False
+
+
 def test_pin_set_partial(tmp_path):
     """A budget that fits exactly one block pins block 0, streams block 1."""
     from darlun.engine.runtime.streamer import _PIN_HEADROOM_BYTES
