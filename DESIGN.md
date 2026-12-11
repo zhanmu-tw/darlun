@@ -385,7 +385,12 @@ Consequences for the implementation:
 Flow (idempotent — every step skipped if already done):
 
 1. **Check:** NVIDIA GPU + driver + VRAM, system RAM, disk type/space, Python ≥3.10 (installs
-   via apt/dnf if missing, asks for sudo — Strata pattern); NVMe detection with a warning if absent
+   via apt/dnf if missing, asks for sudo — Strata pattern); NVMe detection with a warning if absent.
+   **Python probe gotcha (hit during M0 on a stock box):** Debian/Ubuntu `python3` often lacks
+   `ensurepip`, so plain `python3 -m venv` fails half-way. Use Strata's `ok_py` probe
+   (`import venv, ensurepip` before attempting), then fall back in order: user-scope `uv`
+   (no sudo; `uv venv` doesn't need ensurepip) → `apt install python3-venv` (asks sudo) →
+   Strata-style pinned standalone Python download
 2. **Ask** (defaults = recommendations from step 1):
    - Model: curated list filtered by detected VRAM tier, each with size + expected time
    - Quant: Q4_K_M recommended when RAM < 48 GB; bf16 offered when RAM allows
