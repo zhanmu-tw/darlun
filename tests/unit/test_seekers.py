@@ -71,8 +71,11 @@ def test_missing_key_raises(tmp_path):
         SafetensorsSeeker(tmp_path).get("nope")
 
 
-def test_warm_preloads_into_cache(tmp_path):
+def test_warm_preloads_into_cache(tmp_path, monkeypatch):
     """warm() eagerly reads every weight into the RAM cache (owned bytes)."""
+    from darlun.engine.io import seekers
+
+    monkeypatch.setattr(seekers, "_available_ram_bytes", lambda: 1 << 40)  # plenty
     sd = {f"w{i}": torch.randn(8) for i in range(4)}
     save_file(sd, tmp_path / "m.safetensors")
     seeker = SafetensorsSeeker(tmp_path, ram_budget_bytes=1 << 20)
@@ -82,6 +85,20 @@ def test_warm_preloads_into_cache(tmp_path):
     assert stats["misses"] == 0  # warm doesn't count as generation-time I/O
     for k, v in sd.items():
         assert torch.equal(seeker.get(k), v)
+
+
+def test_warm_skips_when_ram_starved(tmp_path, monkeypatch):
+    """When available RAM can't hold the clone, warm() skips (streaming the
+    mmap'd file beats reading it back from swap)."""
+    from darlun.engine.io import seekers
+
+    monkeypatch.setattr(seekers, "_available_ram_bytes", lambda: 1 << 20)  # 1 MB
+    save_file({"a": torch.randn(4)}, tmp_path / "m.safetensors")
+    seeker = SafetensorsSeeker(tmp_path, ram_budget_bytes=1 << 30)  # 1 GB budget
+    seeker.warm()
+    assert seeker.cache_stats()["entries"] == 0  # skipped entirely
+    # still readable on demand (keymap + handles intact)
+    assert seeker.get("a").shape == (4,)
 
 
 def test_warm_is_noop_without_budget(tmp_path):
@@ -105,9 +122,12 @@ def test_clear_cache_frees_but_keeps_readable(tmp_path):
     assert torch.equal(seeker.get("b"), sd["b"])
 
 
-def test_remapped_warm_skips_unused_keys(tmp_path):
+def test_remapped_warm_skips_unused_keys(tmp_path, monkeypatch):
     """RemappedSeeker.warm() pre-reads only the keys it exposes, skipping a
     skipped visual tower / lm_head (which we never use)."""
+    from darlun.engine.io import seekers
+
+    monkeypatch.setattr(seekers, "_available_ram_bytes", lambda: 1 << 40)  # plenty
     sd = {
         "model.layers.0.w": torch.randn(4),
         "model.visual.blocks.0.weight": torch.randn(8),

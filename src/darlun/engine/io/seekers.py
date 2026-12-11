@@ -24,6 +24,24 @@ from safetensors import safe_open
 
 logger = logging.getLogger("darlun.engine")
 
+# Leave this much RAM free when deciding whether to warm a model into owned
+# (anonymous) RAM. Owned RAM that does not fit gets swapped out, and reading it
+# back from swap is SLOWER than streaming the mmap'd file off NVMe — so warm
+# only when the clone, plus torch.compile/OS/python overhead, clearly fits.
+_WARM_MARGIN_BYTES = 6 * 2**30  # 6 GiB
+
+
+def _available_ram_bytes() -> int:
+    """Available system RAM (MemAvailable) in bytes; 0 when unknown (treated as
+    "no limit" by callers)."""
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return 0
+
 
 class SafetensorsSeeker:
     """Lazy per-tensor access to safetensors weights with optional RAM cache."""
@@ -148,6 +166,18 @@ class SafetensorsSeeker:
         consumer actually uses, skipping a skipped visual tower / lm_head).
         """
         if self.ram_budget_bytes <= 0:
+            return
+        # co-tenant-aware: owned RAM only helps if it stays resident. If the
+        # clone can't fit in available RAM it would swap out and every read
+        # would fault from disk — worse than streaming the mmap'd file. Warm
+        # only when there's clearly room (budget caps the clone size).
+        avail = _available_ram_bytes()
+        if avail and self.ram_budget_bytes > avail - _WARM_MARGIN_BYTES:
+            logger.warning(
+                "seeker: skipping RAM warm — budget %.1f GB exceeds available RAM "
+                "(%.1f GB after a %.1f GB margin); weights will stream from disk",
+                self.ram_budget_bytes / 1e9, avail / 1e9, _WARM_MARGIN_BYTES / 1e9,
+            )
             return
         target = self._keymap if keys is None else {k: self._keymap[k] for k in keys if k in self._keymap}
         for key, path in target.items():

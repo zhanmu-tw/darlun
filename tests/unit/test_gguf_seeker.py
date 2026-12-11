@@ -136,9 +136,12 @@ def test_dequant_on_demand_cache_holds_packed(tmp_path):
     seeker.close()
 
 
-def test_warm_preloads_packed_into_cache(tmp_path):
+def test_warm_preloads_packed_into_cache(tmp_path, monkeypatch):
     import numpy as np
 
+    from darlun.engine.io import gguf_seeker
+
+    monkeypatch.setattr(gguf_seeker, "_available_ram_bytes", lambda: 1 << 40)  # plenty
     sd = {f"w{i}": np.random.randn(64).astype(np.float32) for i in range(5)}
     for i in range(5):
         _write_gguf(tmp_path / f"m-{i}.gguf", {f"w{i}": sd[f"w{i}"]})

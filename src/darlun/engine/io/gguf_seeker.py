@@ -31,6 +31,7 @@ from typing import Iterable
 import torch
 
 from .gguf import GgufFile, GgufTensorInfo, dequantize_packed, packed_size, type_name
+from .seekers import _WARM_MARGIN_BYTES, _available_ram_bytes
 
 logger = logging.getLogger("darlun.engine")
 
@@ -148,6 +149,17 @@ class GgufSeeker:
         ``keys`` restricts warming to a subset (all keys when omitted).
         """
         if self.ram_budget_bytes <= 0:
+            return
+        # co-tenant-aware: packed bytes cloned into owned RAM that don't fit get
+        # swapped, which reads back slower than the mmap'd file. Warm only when
+        # there's clearly room.
+        avail = _available_ram_bytes()
+        if avail and self.ram_budget_bytes > avail - _WARM_MARGIN_BYTES:
+            logger.warning(
+                "gguf seeker: skipping RAM warm — budget %.1f GB exceeds available RAM "
+                "(%.1f GB after a %.1f GB margin); weights will stream from disk",
+                self.ram_budget_bytes / 1e9, avail / 1e9, _WARM_MARGIN_BYTES / 1e9,
+            )
             return
         target = self._keymap if keys is None else {k: self._keymap[k] for k in keys if k in self._keymap}
         for key, (path, info) in target.items():
