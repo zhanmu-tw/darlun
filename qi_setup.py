@@ -1,16 +1,161 @@
 #!/usr/bin/env python3
-"""QI Engine guided setup implementation (DESIGN.md §6.5).
+"""QI Engine guided setup (DESIGN.md §6.5) — the product entry point.
 
-Status: STUB — lands with M5. Called by setup.sh once a suitable Python is found.
+    ./qi_setup.py                      # interactive: scan -> GPU -> quant -> download -> launch
+    ./qi_setup.py --check              # hardware report only
+    ./qi_setup.py --yes                # accept recommendations, skip prompts
+    ./qi_setup.py --model qwen-image-2.1-q4 --quant qwen-image-2.1-Q4_K_M.gguf --gpu 0
+
+Runs with any Python >= 3.10 (stdlib + the repo deps). Idempotent: the
+download resumes; a later run with --yes re-launches the server.
 """
 
 from __future__ import annotations
 
+import argparse
+import subprocess
+import sys
+from pathlib import Path
 
-def main() -> int:
-    print("QI Engine setup is not implemented yet (milestone M5).", flush=True)
-    print("See DESIGN.md §6.5 for the planned flow.", flush=True)
-    return 1
+from qi.setup import (
+    HEADROOM,
+    detect_hardware,
+    download_model,
+    get_model,
+    load_catalog,
+    recommend_quant,
+)
+
+
+def _ask(prompt: str, default: str | None = None) -> str:
+    suffix = f" [{default}]" if default else ""
+    val = input(f"{prompt}{suffix}: ").strip()
+    return val or default or ""
+
+
+def _pick(prompt: str, options: list[str], default: int) -> int:
+    for i, o in enumerate(options):
+        print(f"  {i}: {o}")
+    while True:
+        try:
+            v = _ask(prompt, str(default))
+            i = int(v)
+            if 0 <= i < len(options):
+                return i
+        except ValueError:
+            pass
+        print("  invalid choice", file=sys.stderr)
+
+
+def cmd_check(catalog) -> int:
+    hw = detect_hardware()
+    print("── Hardware ───────────────────────────────────────────────")
+    if not hw.gpus:
+        print("  no NVIDIA GPU detected (nvidia-smi unavailable) — CPU fallback")
+    for g in hw.gpus:
+        print(f"  {g.describe()}")
+    if hw.processes:
+        tenants = ", ".join(f"{p['name']} ({p['mem_gb']:.1f} GB)" for p in hw.processes)
+        print(f"  GPU processes: {tenants}")
+    print(f"  RAM: {hw.ram_total_gb:.0f} GB total · {hw.ram_free_gb:.1f} GB free")
+    print(f"  Disk: {hw.disk_free_gb:.0f} GB free")
+    print("── Models ────────────────────────────────────────────────")
+    for m in catalog["models"]:
+        if m.get("status", "").startswith("ready"):
+            q = m.get("quants", [])
+            print(f"  {m['id']}: {len(q)} quants, {q[0]['gb'] if q else '?'}-{q[-1]['gb'] if q else '?'} GB")
+    return 0
+
+
+def cmd_setup(args, catalog) -> int:
+    hw = detect_hardware()
+    if not hw.gpus:
+        print("⚠ no GPU found — the server will run on CPU (slow, but works for smoke tests).", file=sys.stderr)
+        gpu_idx = None
+    else:
+        for g in hw.gpus:
+            print(g.describe())
+        best = hw.best_gpu()
+        default_idx = best.index if best else 0
+        if args.yes:
+            gpu_idx = default_idx
+        else:
+            gpu_idx = _pick("Use which GPU?", [f"GPU {g.index} ({g.name})" for g in hw.gpus], default_idx)
+
+    gpu_free = hw.gpus[gpu_idx].free_gb if gpu_idx is not None else 0.0
+    ram_free = hw.ram_free_gb
+
+    # model selection
+    ready = [m for m in catalog["models"] if m.get("status", "").startswith("ready")]
+    model = None
+    if args.model:
+        model = get_model(catalog, args.model)
+    elif args.yes:
+        model = ready[0]  # first catalog entry is the primary recommendation
+    else:
+        model = ready[_pick("Model", [f"{m['display']} ({m['id']})" for m in ready], 0)]
+
+    # quant selection (fit-based recommendation)
+    quants = model.get("quants", [])
+    if args.quant:
+        quant = next((q for q in quants if q["file"] == args.quant), None)
+        if quant is None:
+            print(f"unknown quant {args.quant} for {model['id']}", file=sys.stderr)
+            return 1
+        reason = f"selected via --quant (fit: RAM {quant['gb']:.1f} GB vs {ram_free:.1f} free)"
+    else:
+        quant, reason = recommend_quant(model, gpu_free, ram_free)
+        if quant is None:
+            print(f"no quant available for {model['id']}", file=sys.stderr)
+            return 1
+        if not args.yes:
+            print(f"  Recommended: {quant['file']} ({quant['gb']:.1f} GB) — {reason}")
+            if _ask("Accept?", "y").lower() not in ("y", "yes", ""):
+                quant = quants[_pick("Quantization", [f"{q['file']} ({q['gb']:.1f} GB)" for q in quants], 0)]
+
+    # download
+    target = Path(__file__).resolve().parent / "models" / model["id"]
+    print(f"── Download ── {model['display']} → {target}")
+    print(f"  transformer: {quant['file']} ({quant['gb']:.1f} GB) from {model['sources']['transformer']}")
+    print(f"  + text_encoder/vae/processor/scheduler from {model['sources']['text_encoder']}")
+    if not args.yes and _ask("Download now?", "y").lower() not in ("y", "yes", ""):
+        print("skipping download (re-run to download).")
+    else:
+        download_model(model, quant, target)
+
+    # launch
+    if args.no_launch:
+        return 0
+    cmd = [
+        sys.executable, "-m", "qi.server", "--model-dir", str(target),
+    ]
+    if gpu_idx is not None:
+        cmd += ["--gpu", str(gpu_idx)]
+    cmd += ["--vram-budget-gb", str(max(1.0, gpu_free)), "--ram-budget-gb", str(max(2.0, ram_free))]
+    if args.port:
+        cmd += ["--port", str(args.port)]
+    print(f"── Launch ── {' '.join(cmd)}")
+    if not args.yes and _ask("Launch now?", "y").lower() not in ("y", "yes", ""):
+        print(f"launch manually: {' '.join(cmd)}")
+        return 0
+    return subprocess.call(cmd)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="qi_setup", description="QI Engine guided setup")
+    p.add_argument("--check", action="store_true", help="hardware + catalog report only")
+    p.add_argument("--yes", action="store_true", help="accept recommendations, skip prompts")
+    p.add_argument("--model", help="catalog model id (default: recommended)")
+    p.add_argument("--quant", help="quantization file (default: recommended)")
+    p.add_argument("--gpu", type=int, help="CUDA device index (default: most free)")
+    p.add_argument("--port", type=int, help="server port (default: 8080)")
+    p.add_argument("--no-launch", action="store_true", help="download only, do not launch")
+    args = p.parse_args(argv)
+
+    catalog = load_catalog()
+    if args.check:
+        return cmd_check(catalog)
+    return cmd_setup(args, catalog)
 
 
 if __name__ == "__main__":

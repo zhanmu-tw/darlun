@@ -1,0 +1,230 @@
+"""Guided setup logic (DESIGN.md §6.5) — hardware scan, fit-based quant
+recommendation, resumable model download.
+
+Pure logic lives in free functions (testable without a GPU); the interactive
+flow in qi_setup.py drives these. Recommendations are honest: they use
+*measured* free VRAM/RAM at runtime (co-tenant aware — strata on a shared box,
+for example), with a headroom factor.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+# headroom factor: we recommend only if the working set fits within this
+# fraction of the measured free memory (strata-style co-tenancy needs slack)
+HEADROOM = 0.85
+
+
+@dataclass
+class GPU:
+    index: int
+    name: str
+    total_gb: float
+    free_gb: float
+
+    def describe(self) -> str:
+        return f"GPU {self.index}: {self.name}  {self.total_gb:.0f} GB total · {self.free_gb:.1f} GB free"
+
+
+@dataclass
+class Hardware:
+    gpus: list[GPU]
+    processes: list[dict] = field(default_factory=list)  # flat {pid, mem_gb, name}
+    ram_total_gb: float = 0.0
+    ram_free_gb: float = 0.0
+    disk_free_gb: float = 0.0
+
+    def best_gpu(self) -> GPU | None:
+        if not self.gpus:
+            return None
+        return max(self.gpus, key=lambda g: g.free_gb)
+
+
+def _run(cmd: list[str]) -> str | None:
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        return out.stdout if out.returncode == 0 else None
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return None
+
+
+def detect_hardware(models_dir: Path | None = None) -> Hardware:
+    """Scan GPUs (nvidia-smi), RAM (/proc/meminfo), and disk (models dir or /)."""
+    gpus: list[GPU] = []
+    gpu_out = _run(["nvidia-smi", "--query-gpu=index,name,memory.total,memory.free",
+                    "--format=csv,noheader,nounits"])
+    # flat process list (compute apps have no per-GPU column without gpu_uuid)
+    processes: list[dict] = []
+    procs_out = _run(["nvidia-smi", "--query-compute-apps=pid,used_memory,process_name",
+                      "--format=csv,noheader,nounits"])
+    if procs_out:
+        for line in procs_out.strip().splitlines():
+            parts = [p.strip() for p in line.split(",", 2)]
+            if len(parts) == 3 and parts[0].isdigit():
+                processes.append({
+                    "pid": int(parts[0]),
+                    "mem_gb": float(parts[1].split()[0]) / 1024.0,
+                    "name": parts[2],
+                })
+
+    if gpu_out:
+        for line in gpu_out.strip().splitlines():
+            idx, name, total, free = [p.strip() for p in line.split(",")]
+            gpus.append(GPU(
+                index=int(idx), name=name,
+                total_gb=float(total) / 1024.0, free_gb=float(free) / 1024.0,
+            ))
+
+    ram_total = ram_free = 0.0
+    try:
+        mem = Path("/proc/meminfo").read_text()
+        vals = {}
+        for line in mem.splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                vals[k] = int(v.strip().split()[0])  # kB
+        ram_total = vals.get("MemTotal", 0) / 1e6
+        ram_free = vals.get("MemAvailable", 0) / 1e6
+    except OSError:
+        pass
+
+    disk_free = 0.0
+    try:
+        target = models_dir or Path.home()
+        if not target.exists():
+            target = target.parent
+        disk_free = shutil.disk_usage(target).free / 1e9
+    except OSError:
+        pass
+
+    return Hardware(gpus=gpus, processes=processes,
+                    ram_total_gb=ram_total, ram_free_gb=ram_free, disk_free_gb=disk_free)
+
+
+# ---------------------------------------------------------------------------
+# catalog
+# ---------------------------------------------------------------------------
+
+
+def load_catalog(path: Path | None = None) -> dict:
+    if path is None:
+        # __file__ = .../code/src/qi/setup/__init__.py -> repo root = parents[3]
+        path = Path(__file__).resolve().parents[3] / "catalog" / "models.yaml"
+    return yaml.safe_load(path.read_text())
+
+
+def get_model(catalog: dict, model_id: str) -> dict:
+    for m in catalog["models"]:
+        if m["id"] == model_id:
+            return m
+    raise KeyError(f"unknown model id: {model_id}")
+
+
+# ---------------------------------------------------------------------------
+# fit-based recommendation
+# ---------------------------------------------------------------------------
+
+
+def _quant_level(quant: dict) -> str:
+    f = quant["file"].lower()
+    if "q8" in f or "-q8_" in f:
+        return "q8"
+    if "f16" in f:
+        return "f16"
+    return "q4"
+
+
+def recommend_quant(model: dict, gpu_free_gb: float, ram_free_gb: float) -> tuple[dict | None, str]:
+    """Largest quantization that fits measured free VRAM+RAM with headroom.
+
+    RAM tier = packed transformer size (RAM-resident streaming target);
+    VRAM = the streaming working set (VAE + one block + activations + ctx).
+    The text encoder (17.5 GB bf16) streams once per unique prompt and is NOT
+    part of the residency decision — it's a disk/NVMe one-time cost.
+    """
+    quants = model.get("quants", [])
+    if not quants:
+        return None, "no quantizations listed for this model"
+
+    fitting: list[tuple[dict, str]] = []
+    for q in quants:
+        level = _quant_level(q)
+        ws = model["fit"].get("gpu_working_set_gb", {}).get(level, 2.6)
+        needs_ram = q["gb"]
+        needs_vram = ws
+        if needs_ram <= ram_free_gb * HEADROOM and needs_vram <= gpu_free_gb * HEADROOM:
+            fitting.append((q, f"fits (RAM {needs_ram:.1f} GB ≤ {ram_free_gb * HEADROOM:.1f}, "
+                              f"VRAM working set {needs_vram:.1f} GB ≤ {gpu_free_gb * HEADROOM:.1f})"))
+    if not fitting:
+        smallest = min(quants, key=lambda q: q["gb"])
+        return smallest, (
+            f"nothing fits with {HEADROOM:.0%} headroom — smallest ({smallest['gb']:.1f} GB) "
+            f"will stream from disk; slower"
+        )
+    # largest that fits (by size), tie-broken by 'recommended' flag
+    fitting.sort(key=lambda x: (-x[0]["gb"], not x[0].get("recommended", False)))
+    return fitting[0][0], fitting[0][1]
+
+
+# ---------------------------------------------------------------------------
+# download
+# ---------------------------------------------------------------------------
+
+
+def download_model(
+    model: dict,
+    quant: dict,
+    target: Path,
+    *,
+    repo: str | None = None,
+    text_encoder_repo: str | None = None,
+    progress: bool = True,
+) -> Path:
+    """Fetch transformer GGUF + TE/VAE/processor/scheduler/config into target/.
+
+    Layout matches the loader: ``transformer/<file>.gguf`` + ``config.json``,
+    ``text_encoder/``, ``vae/``, ``processor/``, ``scheduler/``,
+    ``model_index.json``. Resumable (huggingface_hub snapshots).
+    """
+    from huggingface_hub import hf_hub_download, snapshot_download
+
+    target.mkdir(parents=True, exist_ok=True)
+    gguf_repo = repo or model["sources"]["transformer"]
+    te_repo = text_encoder_repo or model["sources"]["text_encoder"]
+
+    # 1. transformer GGUF + config.json (config comes from the te repo's sibling
+    #    'transformer/' — the standalone GGUF repo has no config.json)
+    tf_dir = target / "transformer"
+    tf_dir.mkdir(parents=True, exist_ok=True)
+    hf_hub_download(gguf_repo, quant["file"], local_dir=str(tf_dir))
+    try:
+        hf_hub_download(te_repo, "transformer/config.json", local_dir=str(tf_dir))
+    except Exception:
+        # tolerate: config may be constructible from GGUF metadata instead
+        pass
+
+    # 2. everything else from the model's reference repo
+    snapshot_download(
+        te_repo,
+        local_dir=str(target),
+        allow_patterns=[
+            "text_encoder/*",
+            "vae/*",
+            "processor/*",
+            "scheduler/*",
+            "model_index.json",
+        ],
+    )
+
+    # 3. persist the resolved choices for reproducibility
+    (target / "qi-selection.json").write_text(json.dumps(
+        {"model": model["id"], "quant": quant["file"], "source_repo": gguf_repo}, indent=2
+    ))
+    return target
