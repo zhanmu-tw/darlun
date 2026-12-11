@@ -403,4 +403,5 @@ def load_vae21(
     for st_file in sorted(directory.glob("*.safetensors")):
         sd.update(load_file(str(st_file), device="cpu"))
     model.load_state_dict(sd, strict=True)
+    model.enable_tiling()  # bounds decoder activation memory on large images
     return model.to(device=device, dtype=dtype).eval()

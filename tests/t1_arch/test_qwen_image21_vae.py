@@ -298,3 +298,29 @@ def test_real_config_meta_keymap_and_shapes():
     assert ours.latents_mean == REAL_CONFIG["latents_mean"]
     assert ours.latents_std == REAL_CONFIG["latents_std"]
     assert len(ours.latents_mean) == len(ours.latents_std) == ours.z_dim == 64
+
+
+def test_tiled_decode_matches_full_decode():
+    """Tiled decode (overlapping tiles + blending) approximates the single-pass
+    decode — it bounds activation memory without materially changing output."""
+    from qi.engine.models.vae.qwen_image21_vae import QwenImage21VAE
+
+    vae = QwenImage21VAE(**TINY).eval()
+    g = torch.Generator().manual_seed(1)
+    # 72x72 latent (compression 4 -> 288x288 image); standard-proportioned
+    # tiles: 16-latent tile, 12-latent stride, 4-latent (16 px) blend overlap
+    z = torch.randn(1, TINY["z_dim"], 1, 72, 72, generator=g)
+
+    full = vae.decode(z)  # tiling disabled -> single pass
+    vae.enable_tiling(tile_sample_min_height=64, tile_sample_min_width=64,
+                      tile_sample_stride_height=48, tile_sample_stride_width=48)
+    tiled = vae.decode(z)  # tile_latent_min=16, stride=12 -> 5x5 tiles, blended
+
+    assert tiled.shape == full.shape == (1, 4, 1, 288, 288)
+    assert torch.isfinite(tiled).all()
+    # random weights + a tiny VAE whose receptive field is comparable to the
+    # tile size make boundary effects visible everywhere, so assert structural
+    # agreement (high correlation) rather than a tight max-diff; a gross
+    # stitching bug (wrong order/crop) would collapse the correlation.
+    corr = torch.corrcoef(torch.stack([full.flatten(), tiled.flatten()]))[0, 1].item()
+    assert corr > 0.9, f"tiled/full correlation {corr:.4f} too low (stitching bug?)"

@@ -800,6 +800,15 @@ class QwenImage21VAE(nn.Module):
         self.spatial_compression_ratio = scale_factor_spatial
         self.scale_factor_temporal = scale_factor_temporal
 
+        # tiled decode (diffusers): bounds decoder activation memory for large
+        # images. Off by default; enable_tiling() turns it on and it only
+        # triggers when the latent exceeds the tile size.
+        self.use_tiling = False
+        self.tile_sample_min_height = 256
+        self.tile_sample_min_width = 256
+        self.tile_sample_stride_height = 192
+        self.tile_sample_stride_width = 192
+
         # pipeline-level normalization config (plain values, never parameters)
         self.latents_mean = list(latents_mean)
         self.latents_std = list(latents_std)
@@ -843,14 +852,96 @@ class QwenImage21VAE(nn.Module):
             raise ValueError(f"image-path encode expects (B, C, 1, H, W); got {tuple(x.shape)}")
         return DiagonalGaussianDistribution(self.quant_conv(self.encoder(x)))
 
+    def enable_tiling(
+        self,
+        tile_sample_min_height: int = 256,
+        tile_sample_min_width: int = 256,
+        tile_sample_stride_height: int = 192,
+        tile_sample_stride_width: int = 192,
+    ) -> None:
+        """Enable tiled decoding (bounds activation memory for large images)."""
+        self.use_tiling = True
+        self.tile_sample_min_height = tile_sample_min_height
+        self.tile_sample_min_width = tile_sample_min_width
+        self.tile_sample_stride_height = tile_sample_stride_height
+        self.tile_sample_stride_width = tile_sample_stride_width
+
+    def disable_tiling(self) -> None:
+        self.use_tiling = False
+
+    def blend_v(self, a: torch.Tensor, b: torch.Tensor, blend_extent: int) -> torch.Tensor:
+        blend_extent = min(a.shape[-2], b.shape[-2], blend_extent)
+        for y in range(blend_extent):
+            b[:, :, :, y, :] = a[:, :, :, -blend_extent + y, :] * (1 - y / blend_extent) + b[:, :, :, y, :] * (
+                y / blend_extent
+            )
+        return b
+
+    def blend_h(self, a: torch.Tensor, b: torch.Tensor, blend_extent: int) -> torch.Tensor:
+        blend_extent = min(a.shape[-1], b.shape[-1], blend_extent)
+        for x in range(blend_extent):
+            b[:, :, :, :, x] = a[:, :, :, :, -blend_extent + x] * (1 - x / blend_extent) + b[:, :, :, :, x] * (
+                x / blend_extent
+            )
+        return b
+
+    def tiled_decode(self, z: torch.Tensor) -> torch.Tensor:
+        """Diffusers tiled_decode (image path, T=1): split the latent into
+        overlapping tiles, decode each separately, blend overlaps, stitch.
+        The decoder runs tile-by-tile so activation memory stays tile-sized."""
+        _, _, num_frames, height, width = z.shape
+        sample_height = height * self.spatial_compression_ratio
+        sample_width = width * self.spatial_compression_ratio
+
+        tile_latent_min_height = self.tile_sample_min_height // self.spatial_compression_ratio
+        tile_latent_min_width = self.tile_sample_min_width // self.spatial_compression_ratio
+        tile_latent_stride_height = self.tile_sample_stride_height // self.spatial_compression_ratio
+        tile_latent_stride_width = self.tile_sample_stride_width // self.spatial_compression_ratio
+        tile_sample_stride_height = self.tile_sample_stride_height
+        tile_sample_stride_width = self.tile_sample_stride_width
+        blend_height = self.tile_sample_min_height - tile_sample_stride_height
+        blend_width = self.tile_sample_min_width - tile_sample_stride_width
+
+        rows = []
+        for i in range(0, height, tile_latent_stride_height):
+            row = []
+            for j in range(0, width, tile_latent_stride_width):
+                time = []
+                for k in range(num_frames):
+                    tile = z[:, :, k : k + 1, i : i + tile_latent_min_height, j : j + tile_latent_min_width]
+                    tile = self.post_quant_conv(tile)
+                    decoded = self.decoder(tile, first_chunk=(k == 0))
+                    time.append(decoded)
+                row.append(torch.cat(time, dim=2))
+            rows.append(row)
+
+        result_rows = []
+        for i, row in enumerate(rows):
+            result_row = []
+            for j, tile in enumerate(row):
+                if i > 0:
+                    tile = self.blend_v(rows[i - 1][j], tile, blend_height)
+                if j > 0:
+                    tile = self.blend_h(row[j - 1], tile, blend_width)
+                result_row.append(tile[:, :, :, :tile_sample_stride_height, :tile_sample_stride_width])
+            result_rows.append(torch.cat(result_row, dim=-1))
+        dec = torch.cat(result_rows, dim=3)[:, :, :, :sample_height, :sample_width]
+        return torch.clamp(dec, min=-1.0, max=1.0)
+
     def decode(self, z: torch.Tensor) -> torch.Tensor:
         """(B, z_dim, 1, h, w) latents -> (B, C, 1, H, W) image clamped to [-1, 1].
 
         ``first_chunk=True`` mirrors diffusers' single-frame _decode: every
         DupUp3D shortcut drops its causally-invalid first temporal frame.
+        Tiles when enabled and the latent exceeds the tile size.
         """
         if z.dim() != 5 or z.shape[2] != 1:
             raise ValueError(f"image-path decode expects (B, z_dim, 1, h, w); got {tuple(z.shape)}")
+        _, _, num_frame, height, width = z.shape
+        tile_latent_min_height = self.tile_sample_min_height // self.spatial_compression_ratio
+        tile_latent_min_width = self.tile_sample_min_width // self.spatial_compression_ratio
+        if self.use_tiling and (width > tile_latent_min_width or height > tile_latent_min_height):
+            return self.tiled_decode(z)
         out = self.decoder(self.post_quant_conv(z), first_chunk=True)
         return torch.clamp(out, min=-1.0, max=1.0)
 
