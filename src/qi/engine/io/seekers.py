@@ -39,6 +39,8 @@ class SafetensorsSeeker:
         self._cache: OrderedDict[str, torch.Tensor] = OrderedDict()
         self._cache_bytes = 0
         self.ram_budget_bytes = int(ram_budget_bytes)
+        # I/O counters (M1 reporting: disk reads vs RAM-cache hits)
+        self._counters = {"hits": 0, "misses": 0, "bytes_read": 0}
 
     # -- discovery ---------------------------------------------------------
 
@@ -112,8 +114,11 @@ class SafetensorsSeeker:
         if key in self._cache:
             tensor = self._cache[key]
             self._cache.move_to_end(key)  # LRU touch
+            self._counters["hits"] += 1
         else:
             tensor = self._handle(self._keymap[key]).get_tensor(key)
+            self._counters["misses"] += 1
+            self._counters["bytes_read"] += tensor.numel() * tensor.element_size()
             if self.ram_budget_bytes > 0:
                 self._cache_put(key, tensor)
         if dtype is not None and tensor.dtype != dtype:
@@ -137,7 +142,12 @@ class SafetensorsSeeker:
             self._cache_bytes -= evicted.numel() * evicted.element_size()
 
     def cache_stats(self) -> dict:
-        return {"entries": len(self._cache), "bytes": self._cache_bytes, "budget": self.ram_budget_bytes}
+        return {
+            "entries": len(self._cache),
+            "bytes": self._cache_bytes,
+            "budget": self.ram_budget_bytes,
+            **self._counters,
+        }
 
     def close(self) -> None:
         for h in self._handles.values():
