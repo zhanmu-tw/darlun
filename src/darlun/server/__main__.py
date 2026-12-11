@@ -129,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile-size", type=int, default=1024, help="benchmark image size (px)")
     parser.add_argument("--profile-steps", type=int, default=None, help="benchmark denoise steps (default: model default)")
     parser.add_argument("--profile-out", type=Path, default=None, help="write benchmark JSON to this path")
+    parser.add_argument("--compile", action="store_true", help="torch.compile the VAE decode + transformer (opt-in, ULP-level approximation, faster)")
     parser.add_argument("--log-level", default="info")
     args = parser.parse_args(argv)
 
@@ -156,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
             device=device, dtype=dtype,
             vram_budget_gb=args.vram_budget_gb, ram_budget_gb=args.ram_budget_gb,
             stream=not args.no_stream,
+            compile=args.compile,
         )
     else:
         from darlun.engine.qwen_image_pipeline import DarlunQwenImagePipeline

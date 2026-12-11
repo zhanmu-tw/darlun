@@ -60,6 +60,7 @@ class DarlunQwenImage21Pipeline:
         schedule: FlowMatchEulerSchedule | None = None,
         sample_sigmas: list[float] | None = None,
         device: str | torch.device = "cpu",
+        compile: bool = False,
     ):
         self.transformer = transformer
         self.text_encoder = text_encoder
@@ -76,6 +77,58 @@ class DarlunQwenImage21Pipeline:
         self._drop_idx = len(sys_tokens[0])
         self._img_token_id = processor.tokenizer.encode("<|image_pad|>")[0]
 
+        # opt-in torch.compile (ULP-level approximation — never the bit-exact
+        # default). The VAE decode is always safe (fully resident, fixed shape);
+        # the transformer compiles only when every block is pinned (streaming
+        # hooks would break a captured graph) and is invalidated by the
+        # decode-time pin-set offload.
+        self._compiled_decode = None
+        self._compiled_transformer = None
+        if compile:
+            self._compiled_decode = self._compile_vae_decode()
+            streamer = getattr(self.transformer, "_streamer", None)
+            if streamer is not None and streamer.fully_pinned:
+                self._compiled_transformer = self._compile_transformer()
+            elif streamer is not None:
+                logger.warning(
+                    "--compile: transformer is streamed (not fully pinned); "
+                    "compiling the VAE decode only"
+                )
+
+    def _full_res_decode(self, z: torch.Tensor) -> torch.Tensor:
+        """Full-res VAE decode (post_quant_conv -> decoder -> clamp) — the hot
+        path torch.compile targets. Mirrors ``QwenImage21VAE.decode`` for the
+        no-tiling branch, minus the shape/tiling guards (which would just add
+        graph breaks)."""
+        out = self.vae.decoder(self.vae.post_quant_conv(z), first_chunk=True)
+        return torch.clamp(out, min=-1.0, max=1.0)
+
+    def _compile_vae_decode(self):
+        try:
+            return torch.compile(self._full_res_decode)
+        except Exception as exc:  # pragma: no cover - environment-dependent
+            logger.warning("torch.compile on the VAE decode failed (%s); using eager decode", exc)
+            return None
+
+    def _compile_transformer(self):
+        try:
+            return torch.compile(self.transformer)
+        except Exception as exc:  # pragma: no cover - environment-dependent
+            logger.warning("torch.compile on the transformer failed (%s); using eager", exc)
+            return None
+
+    def _transformer_forward(self, latents, embeds, timestep, img_shapes, img_mask, mask):
+        """Run the (possibly torch.compile'd) transformer. torch.compile is
+        lazy, so a first-call failure (no compiler/triton) drops the compiled
+        graph and falls back to eager."""
+        if self._compiled_transformer is not None:
+            try:
+                return self._compiled_transformer(latents, embeds, timestep, img_shapes, img_mask, mask)
+            except Exception as exc:
+                logger.warning("compiled transformer failed (%s); falling back to eager", exc)
+                self._compiled_transformer = None
+        return self.transformer(latents, embeds, timestep, img_shapes, img_mask, mask)
+
     @classmethod
     def from_pretrained(
         cls,
@@ -86,6 +139,7 @@ class DarlunQwenImage21Pipeline:
         vram_budget_gb: float = 8.0,
         ram_budget_gb: float = 8.0,
         stream: bool = True,
+        compile: bool = False,
         processor=None,
     ) -> "DarlunQwenImage21Pipeline":
         """Assemble from a Qwen-Image-2.1 diffusers-format model directory.
@@ -132,6 +186,7 @@ class DarlunQwenImage21Pipeline:
             schedule=FlowMatchEulerSchedule.from_config_dict(schedule_cfg) if schedule_cfg else None,
             sample_sigmas=sample_sigmas,
             device=device,
+            compile=compile,
         )
         # free the text encoder's ~1.2 GB embed table at idle (it is only needed
         # during prompt encoding; _encode_prompt re-loads it on demand) and
@@ -191,6 +246,11 @@ class DarlunQwenImage21Pipeline:
         """Move the transformer's pin set (blocks kept resident across denoise
         steps) to CPU so a full-res VAE decode has room. The seeker's warm RAM
         cache makes re-pinning cheap."""
+        # a torch.compile'd transformer captures the pinned tensors by identity;
+        # moving them to CPU (and back as fresh tensors) invalidates that graph,
+        # so drop it and fall back to eager for later generations
+        if self._compiled_transformer is not None:
+            self._compiled_transformer = None
         streamer = getattr(self.transformer, "_streamer", None)
         if streamer is not None:
             streamer.offload_pinned()
@@ -233,11 +293,18 @@ class DarlunQwenImage21Pipeline:
     def _decode_adaptive(self, latents: torch.Tensor) -> torch.Tensor:
         """Decode full-res when it fits, otherwise tile (small GPU / large
         image). Tiling is a memory fallback, not the default, so the common
-        case stays seam-free."""
+        case stays seam-free. The full-res path uses the compiled decoder when
+        ``--compile`` is on."""
         vae_scale = self.vae.spatial_compression_ratio
         height = latents.shape[-2] * vae_scale
         width = latents.shape[-1] * vae_scale
         if self._full_res_decode_fits(height, width):
+            if self._compiled_decode is not None:
+                try:
+                    return self._compiled_decode(latents)
+                except Exception as exc:  # lazy compile fails on first call
+                    logger.warning("compiled VAE decode failed (%s); falling back to eager", exc)
+                    self._compiled_decode = None
             return self.vae.decode(latents)
         self.vae.enable_tiling()
         try:
@@ -421,12 +488,12 @@ class DarlunQwenImage21Pipeline:
             if progress_cb:
                 progress_cb("denoising", i, num_inference_steps)
             timestep = timesteps[i].expand(1).to(latents.dtype)
-            noise_pred = self.transformer(
+            noise_pred = self._transformer_forward(
                 latents, prompt_embeds, timestep / 1000, img_shapes, img_mask, prompt_mask
             )
             noise_pred = noise_pred[:, -latents.shape[1]:]
             if do_true_cfg:
-                neg_pred = self.transformer(
+                neg_pred = self._transformer_forward(
                     latents, neg_embeds, timestep / 1000, img_shapes, neg_img_mask, neg_mask
                 )
                 neg_pred = neg_pred[:, -latents.shape[1]:]
