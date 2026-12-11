@@ -318,6 +318,7 @@ def load_transformer21(
     device: str | torch.device = "cpu",
     dtype: torch.dtype = torch.bfloat16,
     ram_budget_bytes: int = 0,
+    vram_budget_bytes: int = 0,
     stream: bool = True,
     keymap: dict[str, str] | None = None,
 ) -> nn.Module:
@@ -343,7 +344,8 @@ def load_transformer21(
     model = _construct(QwenImage21Transformer, config, meta=True)
     seeker = _transformer21_seeker(directory, ram_budget_bytes, remap)
     streamer = NaiveBlockStreamer(
-        model, seeker, stream_prefixes=("transformer_blocks.",), device=device, dtype=dtype
+        model, seeker, stream_prefixes=("transformer_blocks.",), device=device, dtype=dtype,
+        vram_budget_bytes=vram_budget_bytes,
     )
     streamer.model.eval()
     streamer.model._streamer = streamer  # lets the pipeline offload/onload resident tensors

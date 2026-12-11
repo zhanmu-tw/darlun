@@ -100,10 +100,12 @@ class QiQwenImage21Pipeline:
         model_dir = Path(model_dir)
         device = torch.device(device)
         ram_budget_bytes = int(ram_budget_gb * 1e9)
+        vram_budget_bytes = int(vram_budget_gb * 1e9)
 
         transformer = loader.load_transformer21(
             model_dir / "transformer",
-            device=device, dtype=dtype, ram_budget_bytes=ram_budget_bytes, stream=stream,
+            device=device, dtype=dtype, ram_budget_bytes=ram_budget_bytes,
+            vram_budget_bytes=vram_budget_bytes, stream=stream,
         )
         text_encoder = loader.load_text_encoder21(
             model_dir / "text_encoder",

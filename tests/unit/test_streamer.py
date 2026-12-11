@@ -113,3 +113,48 @@ def test_unknown_prefix_raises(tmp_path):
     seeker = SafetensorsSeeker(tmp_path)
     with pytest.raises(ValueError, match="no streamed blocks"):
         NaiveBlockStreamer(_meta_model(tmp_path), seeker, stream_prefixes=("nonexistent.",))
+
+def test_pin_set_all_blocks_resident(tmp_path):
+    """A large VRAM budget pins every block; output stays bit-exact."""
+    ref = _write_weights(tmp_path)
+    seeker = SafetensorsSeeker(tmp_path)
+    model = _meta_model(tmp_path)
+    streamer = NaiveBlockStreamer(
+        model, seeker, stream_prefixes=("transformer_blocks.",),
+        vram_budget_bytes=10 * 2**30,  # 10 GB -> pin all 2 blocks
+    )
+    assert streamer.pin_blocks == 2
+    assert not model.transformer_blocks[0].attn.to_q.weight.is_meta
+    assert not model.transformer_blocks[1].attn.to_q.weight.is_meta
+
+    g = torch.Generator().manual_seed(9)
+    inputs = _inputs(g)
+    with torch.no_grad():
+        ref_out = ref(*inputs)
+        our_out = streamer.model(*inputs)
+    assert_bit_exact({"out": ref_out}, {"out": our_out}, context="pin-all bit-exact")
+
+
+def test_pin_set_partial(tmp_path):
+    """A budget that fits exactly one block pins block 0, streams block 1."""
+    from qi.engine.runtime.streamer import _PIN_HEADROOM_BYTES
+
+    _write_weights(tmp_path)
+    seeker = SafetensorsSeeker(tmp_path)
+    model = _meta_model(tmp_path)
+    block_bytes = sum(p.numel() * 4 for p in model.transformer_blocks[0].parameters())
+    resident_bytes = sum(
+        p.numel() * 4 for n, p in model.named_parameters() if not n.startswith("transformer_blocks.")
+    )
+    vram = resident_bytes + block_bytes + _PIN_HEADROOM_BYTES
+    streamer = NaiveBlockStreamer(
+        model, seeker, stream_prefixes=("transformer_blocks.",), vram_budget_bytes=vram,
+    )
+    assert streamer.pin_blocks == 1
+    assert not model.transformer_blocks[0].attn.to_q.weight.is_meta  # pinned
+    assert model.transformer_blocks[1].attn.to_q.weight.is_meta        # streamed
+    # and a forward still runs (block 0 resident, block 1 streams)
+    g = torch.Generator().manual_seed(3)
+    with torch.no_grad():
+        streamer.model(*_inputs(g))
+    assert model.transformer_blocks[1].attn.to_q.weight.is_meta  # streamed block evicted after

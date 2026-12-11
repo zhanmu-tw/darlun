@@ -226,6 +226,21 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
             raise HTTPException(status_code=404, detail="unknown job")
         return job.to_dict()
 
+    @app.get("/v1/images/jobs/{job_id}/download")
+    def job_download(job_id: str, index: int = 0):
+        from fastapi.responses import Response
+
+        job = manager.get(job_id)
+        if job is None or not job.result_b64:
+            raise HTTPException(status_code=404, detail="no image for this job")
+        idx = min(max(index, 0), len(job.result_b64) - 1)
+        data = base64.b64decode(job.result_b64[idx])
+        return Response(
+            content=data,
+            media_type="image/png",
+            headers={"Content-Disposition": f'attachment; filename="{job_id}-{idx}.png"'},
+        )
+
     @app.get("/v1/images/jobs/{job_id}/events")
     async def job_events(job_id: str):
         job = manager.get(job_id)
@@ -275,6 +290,8 @@ table{width:100%;border-collapse:collapse;font-size:.85rem}
 th,td{text-align:left;padding:.45rem .5rem;border-bottom:1px solid var(--line)}
 th{color:var(--dim);font-weight:500;font-size:.75rem;text-transform:uppercase}
 .thumb{width:56px;height:56px;object-fit:cover;border-radius:.3rem;background:#000}
+.thumb:hover{outline:2px solid var(--acc)}
+.dl{display:inline-block;margin-left:.6rem;color:var(--acc);text-decoration:none;font-size:.75rem}
 .status{display:inline-block;padding:.1rem .45rem;border-radius:.9rem;font-size:.72rem}
 .err{color:#ff9b9b;font-size:.72rem;margin-top:.2rem;word-break:break-word}
 .pbar{height:.3rem;background:#0a0d12;border-radius:.15rem;overflow:hidden;margin-top:.35rem;max-width:220px}
@@ -319,13 +336,14 @@ function renderJobs(jobs){
   if(!jobs.length){ el.innerHTML='<p style="color:var(--dim)">none yet</p>'; return; }
   el.innerHTML = '<table><tr><th></th><th>job</th><th>prompt</th><th>status</th><th>secs</th></tr>'+
     jobs.map(j=>{
-      const img = (j.result_b64&&j.result_b64[0]) ? `<img class="thumb" src="data:image/png;base64,${j.result_b64[0]}">` : '<div class="thumb"></div>';
+      const img = (j.result_b64&&j.result_b64[0]) ? `<a href="/v1/images/jobs/${j.id}/download" title="download"><img class="thumb" src="data:image/png;base64,${j.result_b64[0]}"></a>` : '<div class="thumb"></div>';
       const now = Date.now()/1000;
       const live = (j.status==='running' && j.started) ? `${(now-j.started).toFixed(0)}s` : ((j.started&&j.finished) ? (j.finished-j.started).toFixed(1) : '—');
       const prog = (j.progress && j.status==='running')
         ? `<div class="pbar"><i style="width:${Math.min(100,100*(j.progress.step+1)/j.progress.total)}%"></i></div><div class="ptxt">${j.progress.phase} ${j.progress.step+1}/${j.progress.total}</div>` : '';
       const err = j.error ? `<div class="err">${j.error.replace(/</g,'&lt;')}</div>` : '';
-      return `<tr><td>${img}</td><td>${j.id}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${prog}${err}</td><td><span class="status ${j.status}">${j.status}</span></td><td>${live}</td></tr>`;
+      const dl = (j.result_b64&&j.result_b64[0]) ? `<a class="dl" href="/v1/images/jobs/${j.id}/download">↓ download</a>` : '';
+      return `<tr><td>${img}</td><td>${j.id}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${prog}${err}${dl}</td><td><span class="status ${j.status}">${j.status}</span></td><td>${live}</td></tr>`;
     }).join('')+'</table>';
 }
 document.getElementById('genform').onsubmit = async (e)=>{

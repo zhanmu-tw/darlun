@@ -1,9 +1,16 @@
-"""Naive synchronous block streaming (DESIGN.md M1).
+"""Block streaming with a VRAM pin set (DESIGN.md M1 → M2).
 
 Meta-device model construction + per-block materialize → run → free via
-forward hooks. Synchronous by design: no prefetch, no pinning — those are M2
-(the scheduler heart). The bit-identical invariant holds because the same
-module code executes the same ops; only tensor placement changes.
+forward hooks. Two tiers:
+
+- **pin set**: the first ``pin_blocks`` blocks (computed from a VRAM budget)
+  are materialized once and stay resident across every forward — they are
+  never evicted, so repeated denoise steps don't re-shuttle them.
+- **streamed blocks**: the rest are materialized/evicted per forward via
+  pre/post hooks (synchronous; prefetch is the next M2 step).
+
+The bit-identical invariant holds regardless of tiering: the same module code
+runs the same ops on the same weights; only tensor placement differs.
 
 Usage::
 
@@ -11,8 +18,9 @@ Usage::
         model = QwenImageTransformer.from_config_dict(cfg)
     streamer = NaiveBlockStreamer(model, seeker,
                                   stream_prefixes=("transformer_blocks.",),
-                                  device="cuda", dtype=torch.bfloat16)
-    out = streamer.model(...)   # blocks stream through automatically
+                                  device="cuda", dtype=torch.bfloat16,
+                                  vram_budget_bytes=8 * 2**30)
+    out = streamer.model(...)   # pinned blocks stay, the rest stream
 
 Non-checkpoint tensors built at construction (RoPE tables, inv_freq buffers)
 are forced to CPU inside the model constructors and are never streamed.
@@ -30,17 +38,28 @@ logger = logging.getLogger("qi.engine")
 
 META = torch.device("meta")
 
+# VRAM left un-pinned for activations, CUDA context, and other resident models
+# (VAE / text encoder). Conservative by design: pinning too few blocks only
+# costs a little streaming; pinning too many causes OOM.
+_PIN_HEADROOM_BYTES = 2_500_000_000  # 2.5 GB
+
+
+def _dtype_bytes(dtype: torch.dtype) -> int:
+    return torch.empty(1, dtype=dtype).element_size()
+
 
 class NaiveBlockStreamer:
     """Streams the top-level blocks of a meta-constructed model through a seeker.
 
     - ``resident`` tensors (model parameter keys NOT under any streamed prefix
       and present in the seeker) are loaded once at init onto device/dtype
-    - each streamed block gets forward pre/post hooks: materialize from the
-      seeker before the block runs, evict back to meta right after (VRAM freed
-      immediately; the seeker's RAM cache decides disk-vs-RAM refetch)
+    - ``pin_blocks`` streamed blocks (from ``vram_budget_bytes``) stay resident
+      across forwards; the remaining streamed blocks get forward pre/post hooks:
+      materialize from the seeker before the block runs, evict back to meta
+      right after (VRAM freed immediately; the seeker's RAM cache decides
+      disk-vs-RAM refetch)
     - keys missing from the seeker (computed tables/buffers) are left as
-      constructed; streamed blocks must contain no buffers (M1 limitation)
+      constructed; streamed blocks must contain no buffers
     """
 
     def __init__(
@@ -51,6 +70,7 @@ class NaiveBlockStreamer:
         stream_prefixes: Sequence[str],
         device: str | torch.device = "cpu",
         dtype: torch.dtype = torch.float32,
+        vram_budget_bytes: int | None = None,
     ):
         self.model = model
         self.seeker = seeker
@@ -62,31 +82,49 @@ class NaiveBlockStreamer:
         stream_keys = {k for k in model_keys if self._is_streamed(k)}
         resident_keys = [k for k in model_keys if k not in stream_keys and k in seeker]
 
-        # resident tensors, alive for the streamer's lifetime
+        # resident (non-block) tensors, alive for the streamer's lifetime
         self._resident: dict[str, torch.Tensor] = {}
         for key in resident_keys:
             self._resident[key] = seeker.get(key, device=self.device, dtype=self.dtype)
         self._place_resident()
 
-        # block specs + hooks
-        self._specs: dict[int, list[tuple[nn.Module, str, str, nn.Parameter]]] = {}
+        # ordered blocks (ModuleList order preserved by named_modules)
         blocks = [(n, m) for n, m in model.named_modules() if self._is_block(n)]
         if not blocks:
             raise ValueError(f"no streamed blocks found for prefixes {self._stream_prefixes}")
-        for name, module in blocks:
+
+        # pin set: keep the first N blocks resident across forwards
+        first_spec = self._build_spec(blocks[0][0], blocks[0][1])
+        block_bytes = sum(p.numel() for _, _, _, p in first_spec) * _dtype_bytes(dtype)
+        if vram_budget_bytes and vram_budget_bytes > 0:
+            avail = vram_budget_bytes - self.resident_param_bytes() - _PIN_HEADROOM_BYTES
+            pin_blocks = max(0, min(len(blocks), int(avail // block_bytes)))
+        else:
+            pin_blocks = 0
+        self.pin_blocks = pin_blocks
+
+        # pinned blocks: materialize once, no hooks (never evicted)
+        self._pinned: dict[str, torch.Tensor] = {}
+        for name, module in blocks[:pin_blocks]:
+            for owner, pname, full_key, _meta in self._build_spec(name, module):
+                tensor = seeker.get(full_key, device=self.device, dtype=self.dtype)
+                owner._parameters[pname] = nn.Parameter(tensor, requires_grad=False)
+                self._pinned[full_key] = tensor
+
+        # streamed blocks: pre/post hooks
+        self._specs: dict[int, list[tuple[nn.Module, str, str, nn.Parameter]]] = {}
+        for name, module in blocks[pin_blocks:]:
             spec = self._build_spec(name, module)
             self._specs[id(module)] = spec
             module.register_forward_pre_hook(self._pre_hook)
             module.register_forward_hook(self._post_hook)
 
         logger.info(
-            "NaiveBlockStreamer: %d blocks streamed (%.1f MB), %d resident tensors (%.1f MB) on %s/%s",
-            len(blocks),
-            self.streamed_param_bytes() / 1e6,
-            len(self._resident),
-            self.resident_param_bytes() / 1e6,
-            self.device,
-            self.dtype,
+            "NaiveBlockStreamer: %d blocks (%d pinned, %d streamed, %.0f MB each), "
+            "%d resident tensors (%.1f MB) on %s/%s",
+            len(blocks), pin_blocks, len(blocks) - pin_blocks, block_bytes / 1e6,
+            len(self._resident), self.resident_param_bytes() / 1e6,
+            self.device, self.dtype,
         )
 
     # -- classification ------------------------------------------------------
@@ -167,6 +205,9 @@ class NaiveBlockStreamer:
 
     def resident_param_bytes(self) -> int:
         return sum(t.numel() * t.element_size() for t in self._resident.values())
+
+    def pinned_param_bytes(self) -> int:
+        return sum(t.numel() * t.element_size() for t in self._pinned.values())
 
     def release_resident_refs(self) -> None:
         """Drop the streamer's references to resident tensors (their only

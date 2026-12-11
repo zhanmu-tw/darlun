@@ -137,6 +137,21 @@ def test_unknown_job_404(client):
     assert c.get("/v1/images/jobs/nope").status_code == 404
 
 
+def test_job_image_download(client):
+    c, _ = client
+    job_id = c.post("/v1/images/jobs", json={"prompt": "download me"}).json()["job_id"]
+    for _ in range(100):
+        st = c.get(f"/v1/images/jobs/{job_id}").json()
+        if st["status"] == "succeeded":
+            break
+        time.sleep(0.02)
+    r = c.get(f"/v1/images/jobs/{job_id}/download")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/png"
+    assert "attachment" in r.headers["content-disposition"]
+    assert r.content[:8] == b"\x89PNG\r\n\x1a\n"  # PNG magic
+
+
 def test_failed_job_surfaces_error():
     from fastapi.testclient import TestClient
 

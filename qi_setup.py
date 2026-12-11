@@ -187,10 +187,17 @@ def cmd_setup(args, catalog) -> int:
     ]
     if gpu_idx is not None:
         cmd += ["--gpu", str(gpu_idx)]
-    # budgets follow the same headroom factor as the recommendation, so the
-    # RAM cache never over-commits on a shared box (e.g. co-tenant strata)
-    vram_budget = max(1.0, gpu_free * HEADROOM)
-    ram_budget = max(2.0, ram_free * HEADROOM)
+    # VRAM/RAM budgets: explicit --vram-budget-gb/--ram-budget-gb win (a user
+    # who "set N GB aside for us" on a shared card); otherwise the fit-based
+    # recommendation with the headroom factor.
+    if args.vram_budget_gb is not None:
+        vram_budget = args.vram_budget_gb
+    else:
+        vram_budget = max(1.0, gpu_free * HEADROOM)
+    if args.ram_budget_gb is not None:
+        ram_budget = args.ram_budget_gb
+    else:
+        ram_budget = max(2.0, ram_free * HEADROOM)
     cmd += ["--vram-budget-gb", f"{vram_budget:.2f}", "--ram-budget-gb", f"{ram_budget:.2f}"]
     print(f"── Launch ── {' '.join(cmd)}")
     if not args.yes and _ask("Launch now?", "y").lower() not in ("y", "yes", ""):
@@ -215,6 +222,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--gpu", type=int, help="CUDA device index (default: most free)")
     p.add_argument("--host", help="bind interface (default: 0.0.0.0)")
     p.add_argument("--port", type=int, help="server port (default: 8080)")
+    p.add_argument("--vram-budget-gb", type=float, help="VRAM to pin for the model (default: fit-based)")
+    p.add_argument("--ram-budget-gb", type=float, help="RAM cache budget (default: fit-based)")
     p.add_argument("--no-launch", action="store_true", help="download only, do not launch")
     args = p.parse_args(argv)
 
