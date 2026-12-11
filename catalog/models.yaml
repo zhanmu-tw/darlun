@@ -1,51 +1,131 @@
 # Curated model catalog (DESIGN.md §6.1).
 #
 # Discipline: an entry enters the catalog only with an oracle-verified engine
-# module + golden test (DESIGN.md §9). Repo IDs marked TBD are verified at the
-# milestone that needs them — never guessed into a runnable config.
+# module + golden test. Sizes below were verified against HF metadata
+# (2026-12-11); repo IDs marked VERIFY must be shape-checked at integration
+# — never guessed into a runnable config.
+#
+# The setup flow (qi_setup.py) drives recommendations off `fit` + `quants`:
+# it measures free VRAM/RAM at runtime, walks the quant ladder, and proposes
+# the largest quant that fits with headroom.
+
+defaults:
+  resolution: 1024          # 2.1 default (output_resolution)
+  steps_base: 40            # base 2.1 default num_inference_steps
+  cfg_scale: 1.0            # 2.1 is meant to be sampled without guidance
 
 models:
-  - id: qwen-image-bf16
-    display: "Qwen-Image (bf16)"
-    family: qwen_image            # selects engine model module
+  # ── Qwen-Image-2.1 (engine: bit-exact T1-proven, 2026-12-11) ────────────
+  - id: qwen-image-2.1-q4
+    display: "Qwen-Image 2.1 (Q4_K_M)"
+    family: qwen_image21
     capabilities: [t2i]
-    status: planned               # M1
+    status: ready-pending-gguf    # engine bit-exact; GGUF seeker landing (M3)
     sources:
-      transformer: "Qwen/Qwen-Image"          # 9 shards, ~40.9 GB bf16
-      text_encoder: "Qwen/Qwen2.5-VL-7B-Instruct"
-      vae: "TBD"                              # qwen-image-vae.safetensors — verify repo at M1
-    quant: bf16
-    defaults: { steps: 10, guidance: 2.5, resolution: 1024 }
+      transformer: "unsloth/Qwen-Image-2.1-GGUF"   # qwen-image-2.1-Q4_K_M.gguf
+      text_encoder: "Qwen/Qwen-Image-2.1"          # text_encoder/ (bf16 safetensors)
+      vae: "Qwen/Qwen-Image-2.1"                   # vae/ (bf16 safetensors)
+      processor: "Qwen/Qwen-Image-2.1"             # processor/
+      scheduler: "Qwen/Qwen-Image-2.1"             # scheduler/ + model_index.json
+    quant: q4_k_m
+    quants:                       # transformer-only; the setup ladder
+      - { file: "qwen-image-2.1-Q8_0.gguf",   gb: 7.6 }
+      - { file: "qwen-image-2.1-Q6_K.gguf",   gb: 6.3 }
+      - { file: "qwen-image-2.1-Q5_K_M.gguf", gb: 5.4 }
+      - { file: "qwen-image-2.1-Q4_K_M.gguf", gb: 4.2, recommended: true }
+      - { file: "qwen-image-2.1-Q4_K_S.gguf", gb: 3.9 }
+      - { file: "qwen-image-2.1-Q3_K_M.gguf", gb: 3.2 }
+    fixed_sizes:
+      text_encoder_gb: 17.5       # bf16 safetensors (GGUF candidate: VERIFY)
+      vae_gb: 1.4
+    defaults: { steps: 40, cfg_scale: 1.0, resolution: 1024 }
     fit:
-      vram_min_gb: 8              # hard floor with streaming
-      vram_recommended_gb: 12
-      ram_recommended_gb: 64      # bf16 wants RAM cache or fast NVMe
+      # GPU working set: VAE resident + one streamed block + activations + ctx
+      gpu_working_set_gb: { q4: 2.6, q8: 3.2, f16: 4.2 }
+      ram_tier_gb: { q4: 4.6, q8: 8.0, f16: 14.6 }   # packed transformer (+TE embed cache headroom)
+      min_free_vram_gb: 2.0
+      min_free_ram_gb: 4.0
     expected_time:
-      "8gb": "~8 min / 10 steps"
-      "4gb": "~25 min / 10 steps"
+      "8gb-tier": "~1-2 min / 40 steps (RAM-resident Q4)"
+      "turbo": "see qwen-image-2.1-turbo-q4"
     license: apache-2.0
 
-  - id: qwen-image-q4
-    display: "Qwen-Image (Q4_K_M)"
+  - id: qwen-image-2.1-turbo-q4
+    display: "Qwen-Image 2.1 Turbo (Q4_K_M, 8 steps)"
+    family: qwen_image21
+    capabilities: [t2i]
+    status: ready-pending-gguf
+    sources:
+      transformer: "unsloth/Qwen-Image-2.1-Turbo-GGUF"  # qwen-image-2.1-turbo-Q4_K_M.gguf
+      text_encoder: "Qwen/Qwen-Image-2.1-Turbo"
+      vae: "Qwen/Qwen-Image-2.1-Turbo"                  # 0.7 GB turbo VAE
+      processor: "Qwen/Qwen-Image-2.1-Turbo"
+      scheduler: "Qwen/Qwen-Image-2.1-Turbo"            # sample_sigmas (8) in model_index
+    quant: q4_k_m
+    quants:
+      - { file: "qwen-image-2.1-turbo-Q8_0.gguf",   gb: 7.6 }
+      - { file: "qwen-image-2.1-turbo-Q4_K_M.gguf", gb: 4.2, recommended: true }
+      - { file: "qwen-image-2.1-turbo-Q4_K_S.gguf", gb: 3.9 }
+    fixed_sizes:
+      text_encoder_gb: 17.5
+      vae_gb: 0.7
+    defaults: { steps: 8, cfg_scale: 1.0, resolution: 1024, sigmas: "sample_sigmas" }
+    fit:
+      gpu_working_set_gb: { q4: 2.6 }
+      ram_tier_gb: { q4: 4.6 }
+      min_free_vram_gb: 2.0
+      min_free_ram_gb: 4.0
+    expected_time:
+      "8gb-tier": "~20-40 s / 8 steps (RAM-resident Q4)"
+    license: apache-2.0
+
+  - id: qwen-image-2.1-f16
+    display: "Qwen-Image 2.1 (F16)"
+    family: qwen_image21
+    capabilities: [t2i]
+    status: ready-pending-gguf
+    sources:
+      transformer: "unsloth/Qwen-Image-2.1-GGUF"   # qwen-image-2.1-F16.gguf
+      text_encoder: "Qwen/Qwen-Image-2.1"
+      vae: "Qwen/Qwen-Image-2.1"
+      processor: "Qwen/Qwen-Image-2.1"
+      scheduler: "Qwen/Qwen-Image-2.1"
+    quant: f16
+    quants:
+      - { file: "qwen-image-2.1-F16.gguf", gb: 14.2 }
+    fixed_sizes:
+      text_encoder_gb: 17.5
+      vae_gb: 1.4
+    defaults: { steps: 40, cfg_scale: 1.0, resolution: 1024 }
+    fit:
+      gpu_working_set_gb: { f16: 4.2 }
+      ram_tier_gb: { f16: 14.6 }
+      min_free_vram_gb: 3.5
+      min_free_ram_gb: 8.0
+    license: apache-2.0
+
+  # ── Qwen-Image 1.0 (engine bit-exact + T2 real-header green; golden run
+  #    pending — kept as the legacy/reference entry) ────────────────────────
+  - id: qwen-image-bf16
+    display: "Qwen-Image (bf16, legacy)"
     family: qwen_image
     capabilities: [t2i]
-    status: planned               # M3
+    status: engine-ready
     sources:
-      transformer: "TBD"          # GGUF repo verified at M3 (unsloth / Comfy-Org candidates)
-      text_encoder: "Qwen/Qwen2.5-VL-7B-Instruct"
-      vae: "TBD"
-    quant: q4_k_m
-    ram_cache_gb: 13
-    defaults: { steps: 10, guidance: 2.5, resolution: 1024 }
+      transformer: "Qwen/Qwen-Image"          # 9 shards ~40.9 GB bf16
+      text_encoder: "Qwen/Qwen-Image"         # text_encoder/ (same repo)
+      vae: "Qwen/Qwen-Image"
+      tokenizer: "Qwen/Qwen-Image"            # tokenizer/
+    quant: bf16
+    defaults: { steps: 40, cfg_scale: 4.0, resolution: 1024 }
     fit:
-      vram_min_gb: 4
-      vram_recommended_gb: 8
-      ram_recommended_gb: 32
+      vram_min_gb: 8
+      ram_recommended_gb: 64      # 41 GB wants RAM residency; disk-stream fallback
     expected_time:
-      "8gb": "~4 min / 10 steps"
-      "4gb": "~13 min / 10 steps"
+      "8gb-tier": "~8+ min / 40 steps (disk-bound naive streaming)"
     license: apache-2.0
 
-  # --- M4 entries (repo IDs TBD, verify before adding) ---
-  # - id: qwen-image-edit-q4     (Qwen-Image-Edit family, capabilities: [t2i, edit])
-  # - id: qwen-image-21           (32 blocks; gate_up split on load)
+  # ── coming (catalog discipline: no entry until engine + golden verified) ──
+  # qwen-image-2.1-edit       (Qwen/Qwen-Image-2.1 edit path — pipeline phase 2)
+  # qwen-image-2.1-q4 + TE GGUF (Qwen/Qwen3-VL-8B-Instruct-GGUF — VERIFY
+  #   tensor shapes vs 2.1 text_config: hidden 4096 / 36L / vocab 151936)

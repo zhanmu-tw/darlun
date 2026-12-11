@@ -1,0 +1,105 @@
+"""Unit: server mechanics (routes, jobs, b64, SSE, dashboard) with a stub pipeline.
+
+The engine itself is covered by the T1 oracle tests; this exercises the HTTP
+surface: OpenAI-compatible sync generation, async jobs, status, SSE events,
+model list, health, dashboard.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import time
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from PIL import Image  # noqa: E402
+
+from qi.server.app import create_app  # noqa: E402
+
+
+class StubPipeline:
+    """Returns deterministic tiny RGBA images; records call params."""
+
+    family = "qwen_image21"
+
+    def __init__(self):
+        self.calls = []
+
+    def generate(self, prompt, *, height, width, num_inference_steps,
+                 true_cfg_scale, negative_prompt, seed, output_type):
+        self.calls.append(dict(prompt=prompt, height=height, width=width,
+                               steps=num_inference_steps, seed=seed))
+        img = Image.new("RGBA", (max(width, 8), max(height, 8)), (255, 0, 0, 255))
+        return [img] if output_type == "pil" else img
+
+
+@pytest.fixture()
+def client():
+    from fastapi.testclient import TestClient
+
+    stub = StubPipeline()
+    app = create_app(stub, "stub-model", family="qwen_image21", default_steps=4)
+    return TestClient(app), stub
+
+
+def test_health_and_models(client):
+    c, _ = client
+    h = c.get("/health").json()
+    assert h["status"] == "ok" and h["model"] == "stub-model"
+    m = c.get("/v1/models").json()
+    assert m["data"][0]["id"] == "stub-model"
+
+
+def test_sync_generation_openai_shape(client):
+    c, stub = client
+    r = c.post("/v1/images/generations", json={"prompt": "a cat", "size": "64x32", "seed": 7})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["model"] == "stub-model" and "created" in body
+    raw = base64.b64decode(body["data"][0]["b64_json"])
+    img = Image.open(io.BytesIO(raw))
+    assert img.format == "PNG" and img.size == (64, 32)  # W=64, H=32 from "64x32"
+    assert stub.calls[0]["steps"] == 4  # default_steps applied
+    assert stub.calls[0]["seed"] == 7
+
+
+def test_async_jobs_flow(client):
+    c, _ = client
+    r = c.post("/v1/images/jobs", json={"prompt": "a dog", "size": "8x8"})
+    assert r.status_code == 202
+    job_id = r.json()["job_id"]
+
+    # poll until terminal (stub is instant; bounded anyway)
+    for _ in range(100):
+        status = c.get(f"/v1/images/jobs/{job_id}").json()
+        if status["status"] in ("succeeded", "failed"):
+            break
+        time.sleep(0.02)
+    assert status["status"] == "succeeded"
+    raw = base64.b64decode(status["result_b64"][0])
+    assert Image.open(io.BytesIO(raw)).format == "PNG"
+
+
+def test_job_events_sse(client):
+    c, _ = client
+    job_id = c.post("/v1/images/jobs", json={"prompt": "x"}).json()["job_id"]
+    with c.stream("GET", f"/v1/images/jobs/{job_id}/events") as resp:
+        assert resp.status_code == 200
+        text = "".join(chunk for chunk in resp.iter_text())
+    assert "event: status" in text and "event: done" in text
+
+
+def test_dashboard_renders(client):
+    c, _ = client
+    c.post("/v1/images/jobs", json={"prompt": "render me"})
+    time.sleep(0.1)
+    html = c.get("/dashboard").text
+    assert "stub-model" in html and "render me" in html
+
+
+def test_unknown_job_404(client):
+    c, _ = client
+    assert c.get("/v1/images/jobs/nope").status_code == 404

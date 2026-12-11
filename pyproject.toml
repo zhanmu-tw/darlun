@@ -33,6 +33,11 @@ oracle = [
 # GGUF format support for the io seeker (M3). Dequant math is ours; this is just
 # the format reader.
 gguf = ["gguf>=0.13"]
+# Serving (qi-server): OpenAI-compatible API + jobs + dashboard.
+server = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+]
 dev = [
     "pytest>=8.0",
     "ruff>=0.4",
