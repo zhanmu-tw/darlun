@@ -15,93 +15,66 @@ defaults:
   cfg_scale: 1.0            # 2.1 is meant to be sampled without guidance
 
 models:
-  # ── Qwen-Image-2.1 (engine: bit-exact T1-proven, 2026-12-11) ────────────
-  - id: qwen-image-2.1-q4
-    display: "Qwen-Image 2.1 (Q4_K_M)"
+  # ── Qwen-Image-2.1 (engine: bit-exact T1-proven; GGUF path verified) ────
+  # NOTE: a model entry is the ARCHITECTURE + weights variant; the quant is a
+  # separate ladder below (setup recommends the largest quant that fits). The
+  # display name deliberately carries no quant — that was the old confusion.
+  - id: qwen-image-2.1
+    display: "Qwen-Image 2.1"
+    summary: "base model · full-quality · ~40 steps"
     family: qwen_image21
     capabilities: [t2i]
-    status: ready-pending-gguf    # engine bit-exact; GGUF seeker landing (M3)
+    status: ready
     sources:
-      transformer: "unsloth/Qwen-Image-2.1-GGUF"   # qwen-image-2.1-Q4_K_M.gguf
+      transformer: "unsloth/Qwen-Image-2.1-GGUF"
       text_encoder: "Qwen/Qwen-Image-2.1"          # text_encoder/ (bf16 safetensors)
       vae: "Qwen/Qwen-Image-2.1"                   # vae/ (bf16 safetensors)
       processor: "Qwen/Qwen-Image-2.1"             # processor/
       scheduler: "Qwen/Qwen-Image-2.1"             # scheduler/ + model_index.json
-    quant: q4_k_m
-    quants:                       # transformer-only; the setup ladder
-      - { file: "qwen-image-2.1-Q8_0.gguf",   gb: 7.6 }
-      - { file: "qwen-image-2.1-Q6_K.gguf",   gb: 6.3 }
-      - { file: "qwen-image-2.1-Q5_K_M.gguf", gb: 5.4 }
-      - { file: "qwen-image-2.1-Q4_K_M.gguf", gb: 4.2, recommended: true }
-      - { file: "qwen-image-2.1-Q4_K_S.gguf", gb: 3.9 }
-      - { file: "qwen-image-2.1-Q3_K_M.gguf", gb: 3.2 }
+    quants:                       # largest -> smallest; setup recommends by fit
+      - { file: "qwen-image-2.1-F16.gguf",     gb: 14.2, level: f16 }
+      - { file: "qwen-image-2.1-Q8_0.gguf",    gb: 7.6,  level: q8 }
+      - { file: "qwen-image-2.1-Q6_K.gguf",    gb: 6.3,  level: q6 }
+      - { file: "qwen-image-2.1-Q5_K_M.gguf",  gb: 5.4,  level: q5 }
+      - { file: "qwen-image-2.1-Q4_K_M.gguf",  gb: 4.2,  level: q4 }
+      - { file: "qwen-image-2.1-Q4_K_S.gguf",  gb: 3.9,  level: q4 }
+      - { file: "qwen-image-2.1-Q3_K_M.gguf",  gb: 3.2,  level: q3 }
     fixed_sizes:
-      text_encoder_gb: 17.5       # bf16 safetensors (GGUF candidate: VERIFY)
+      text_encoder_gb: 17.5       # bf16 safetensors; streams once per unique prompt
       vae_gb: 1.4
     defaults: { steps: 40, cfg_scale: 1.0, resolution: 1024 }
     fit:
-      # GPU working set: VAE resident + one streamed block + activations + ctx
-      gpu_working_set_gb: { q4: 2.6, q8: 3.2, f16: 4.2 }
-      ram_tier_gb: { q4: 4.6, q8: 8.0, f16: 14.6 }   # packed transformer (+TE embed cache headroom)
+      # GPU working set = VAE resident + one streamed block + activations + ctx
+      gpu_working_set_gb: { f16: 4.2, q8: 3.2, q6: 3.0, q5: 2.9, q4: 2.6, q3: 2.5 }
       min_free_vram_gb: 2.0
       min_free_ram_gb: 4.0
-    expected_time:
-      "8gb-tier": "~1-2 min / 40 steps (RAM-resident Q4)"
-      "turbo": "see qwen-image-2.1-turbo-q4"
     license: apache-2.0
 
-  - id: qwen-image-2.1-turbo-q4
-    display: "Qwen-Image 2.1 Turbo (Q4_K_M, 8 steps)"
+  - id: qwen-image-2.1-turbo
+    display: "Qwen-Image 2.1 Turbo"
+    summary: "distilled few-step · 8 steps · fastest"
     family: qwen_image21
     capabilities: [t2i]
-    status: ready-pending-gguf
+    status: ready
     sources:
-      transformer: "unsloth/Qwen-Image-2.1-Turbo-GGUF"  # qwen-image-2.1-turbo-Q4_K_M.gguf
+      transformer: "unsloth/Qwen-Image-2.1-Turbo-GGUF"
       text_encoder: "Qwen/Qwen-Image-2.1-Turbo"
       vae: "Qwen/Qwen-Image-2.1-Turbo"                  # 0.7 GB turbo VAE
       processor: "Qwen/Qwen-Image-2.1-Turbo"
       scheduler: "Qwen/Qwen-Image-2.1-Turbo"            # sample_sigmas (8) in model_index
-    quant: q4_k_m
     quants:
-      - { file: "qwen-image-2.1-turbo-Q8_0.gguf",   gb: 7.6 }
-      - { file: "qwen-image-2.1-turbo-Q4_K_M.gguf", gb: 4.2, recommended: true }
-      - { file: "qwen-image-2.1-turbo-Q4_K_S.gguf", gb: 3.9 }
+      - { file: "qwen-image-2.1-turbo-F16.gguf",     gb: 14.2, level: f16 }
+      - { file: "qwen-image-2.1-turbo-Q8_0.gguf",    gb: 7.6,  level: q8 }
+      - { file: "qwen-image-2.1-turbo-Q4_K_M.gguf",  gb: 4.2,  level: q4 }
+      - { file: "qwen-image-2.1-turbo-Q4_K_S.gguf",  gb: 3.9,  level: q4 }
     fixed_sizes:
       text_encoder_gb: 17.5
       vae_gb: 0.7
     defaults: { steps: 8, cfg_scale: 1.0, resolution: 1024, sigmas: "sample_sigmas" }
     fit:
-      gpu_working_set_gb: { q4: 2.6 }
-      ram_tier_gb: { q4: 4.6 }
+      gpu_working_set_gb: { f16: 4.2, q8: 3.2, q4: 2.6 }
       min_free_vram_gb: 2.0
       min_free_ram_gb: 4.0
-    expected_time:
-      "8gb-tier": "~20-40 s / 8 steps (RAM-resident Q4)"
-    license: apache-2.0
-
-  - id: qwen-image-2.1-f16
-    display: "Qwen-Image 2.1 (F16)"
-    family: qwen_image21
-    capabilities: [t2i]
-    status: ready-pending-gguf
-    sources:
-      transformer: "unsloth/Qwen-Image-2.1-GGUF"   # qwen-image-2.1-F16.gguf
-      text_encoder: "Qwen/Qwen-Image-2.1"
-      vae: "Qwen/Qwen-Image-2.1"
-      processor: "Qwen/Qwen-Image-2.1"
-      scheduler: "Qwen/Qwen-Image-2.1"
-    quant: f16
-    quants:
-      - { file: "qwen-image-2.1-F16.gguf", gb: 14.2 }
-    fixed_sizes:
-      text_encoder_gb: 17.5
-      vae_gb: 1.4
-    defaults: { steps: 40, cfg_scale: 1.0, resolution: 1024 }
-    fit:
-      gpu_working_set_gb: { f16: 4.2 }
-      ram_tier_gb: { f16: 14.6 }
-      min_free_vram_gb: 3.5
-      min_free_ram_gb: 8.0
     license: apache-2.0
 
   # ── Qwen-Image 1.0 (engine bit-exact + T2 real-header green; golden run

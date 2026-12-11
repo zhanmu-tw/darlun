@@ -10,25 +10,26 @@ from qi.setup import detect_hardware, get_model, load_catalog, recommend_quant
 def test_catalog_loads_and_has_21_entries():
     catalog = load_catalog()
     ids = {m["id"] for m in catalog["models"]}
-    assert "qwen-image-2.1-q4" in ids
-    assert "qwen-image-2.1-turbo-q4" in ids
-    model = get_model(catalog, "qwen-image-2.1-q4")
+    assert "qwen-image-2.1" in ids
+    assert "qwen-image-2.1-turbo" in ids
+    model = get_model(catalog, "qwen-image-2.1")
     assert model["family"] == "qwen_image21"
-    # quant ladder is sorted largest->smallest, recommended Q4_K_M present
+    # display names carry no quant (the old confusion); ladder is largest->smallest
+    assert "(" not in model["display"]
     quants = model["quants"]
     assert quants[0]["gb"] > quants[-1]["gb"]
-    assert any(q.get("recommended") for q in quants)
+    assert all("level" in q for q in quants)
 
 
 def test_recommend_picks_largest_that_fits():
     model = {
         "quants": [
-            {"file": "x-Q8_0.gguf", "gb": 7.6},
-            {"file": "x-Q6_K.gguf", "gb": 6.3},
-            {"file": "x-Q4_K_M.gguf", "gb": 4.2, "recommended": True},
-            {"file": "x-Q4_K_S.gguf", "gb": 3.9},
+            {"file": "x-Q8_0.gguf", "gb": 7.6, "level": "q8"},
+            {"file": "x-Q6_K.gguf", "gb": 6.3, "level": "q6"},
+            {"file": "x-Q4_K_M.gguf", "gb": 4.2, "level": "q4"},
+            {"file": "x-Q4_K_S.gguf", "gb": 3.9, "level": "q4"},
         ],
-        "fit": {"gpu_working_set_gb": {"q4": 2.6, "q8": 3.2, "f16": 4.2}},
+        "fit": {"gpu_working_set_gb": {"q4": 2.6, "q6": 3.0, "q8": 3.2, "f16": 4.2}},
     }
     # plenty of RAM + VRAM -> largest (Q8_0, 7.6 GB)
     q, _ = recommend_quant(model, gpu_free_gb=12.0, ram_free_gb=20.0)
@@ -39,11 +40,30 @@ def test_recommend_picks_largest_that_fits():
     assert q["file"] == "x-Q4_K_M.gguf"
 
 
+def test_quant_fit_report_marks_recommended_and_unfit():
+    from qi.setup import quant_fit_report
+
+    model = {
+        "quants": [
+            {"file": "x-Q8_0.gguf", "gb": 7.6, "level": "q8"},
+            {"file": "x-Q4_K_M.gguf", "gb": 4.2, "level": "q4"},
+        ],
+        "fit": {"gpu_working_set_gb": {"q8": 3.2, "q4": 2.6}},
+    }
+    # 6 GB RAM: Q8_0 does not fit, Q4 does -> Q4 recommended, Q8 unfit
+    rec, _ = recommend_quant(model, gpu_free_gb=12.0, ram_free_gb=6.0)
+    rows = quant_fit_report(model, 12.0, 6.0, recommended=rec)
+    by_file = {r["file"]: r for r in rows}
+    assert by_file["x-Q8_0.gguf"]["fits"] is False
+    assert by_file["x-Q4_K_M.gguf"]["fits"] is True
+    assert by_file["x-Q4_K_M.gguf"]["recommended"] is True
+
+
 def test_recommend_falls_back_to_smallest_when_nothing_fits():
     model = {
         "quants": [
-            {"file": "x-Q8_0.gguf", "gb": 7.6},
-            {"file": "x-Q4_K_S.gguf", "gb": 3.9},
+            {"file": "x-Q8_0.gguf", "gb": 7.6, "level": "q8"},
+            {"file": "x-Q4_K_S.gguf", "gb": 3.9, "level": "q4"},
         ],
         "fit": {"gpu_working_set_gb": {"q4": 2.6, "q8": 3.2}},
     }

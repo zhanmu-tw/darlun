@@ -23,6 +23,7 @@ from qi.setup import (
     download_model,
     get_model,
     load_catalog,
+    quant_fit_report,
     recommend_quant,
 )
 
@@ -86,16 +87,22 @@ def cmd_setup(args, catalog) -> int:
     ram_free = hw.ram_free_gb
 
     # model selection
-    ready = [m for m in catalog["models"] if m.get("status", "").startswith("ready")]
+    ready = [m for m in catalog["models"] if m.get("status") == "ready"]
     model = None
     if args.model:
         model = get_model(catalog, args.model)
     elif args.yes:
         model = ready[0]  # first catalog entry is the primary recommendation
     else:
-        model = ready[_pick("Model", [f"{m['display']} ({m['id']})" for m in ready], 0)]
+        print("\n── Model ────────────────────────────────────────────────")
+        options = []
+        for m in ready:
+            qs = m.get("quants", [])
+            rng = f"{qs[-1]['gb']:.1f}-{qs[0]['gb']:.1f} GB" if qs else "?"
+            options.append(f"{m['display']} — {m.get('summary', '')} · {len(qs)} quants ({rng})")
+        model = ready[_pick("Model", options, 0)]
 
-    # quant selection (fit-based recommendation)
+    # quant selection (fit-based recommendation, ladder shown with fit status)
     quants = model.get("quants", [])
     if args.quant:
         quant = next((q for q in quants if q["file"] == args.quant), None)
@@ -109,6 +116,10 @@ def cmd_setup(args, catalog) -> int:
             print(f"no quant available for {model['id']}", file=sys.stderr)
             return 1
         if not args.yes:
+            print(f"\n── Quantization — {model['display']} (GPU {gpu_free:.1f} GB free · RAM {ram_free:.1f} GB free) ──")
+            for row in quant_fit_report(model, gpu_free, ram_free, recommended=quant):
+                marker = "→" if row["recommended"] else " "
+                print(f"  {marker} {row['file']:<42} {row['gb']:>5.1f} GB   {row['reason']}")
             print(f"  Recommended: {quant['file']} ({quant['gb']:.1f} GB) — {reason}")
             if _ask("Accept?", "y").lower() not in ("y", "yes", ""):
                 quant = quants[_pick("Quantization", [f"{q['file']} ({q['gb']:.1f} GB)" for q in quants], 0)]

@@ -133,12 +133,25 @@ def get_model(catalog: dict, model_id: str) -> dict:
 
 
 def _quant_level(quant: dict) -> str:
-    f = quant["file"].lower()
-    if "q8" in f or "-q8_" in f:
-        return "q8"
-    if "f16" in f:
-        return "f16"
-    return "q4"
+    return quant.get("level", "q4")
+
+
+def _quant_fits(quant: dict, model: dict, gpu_free_gb: float, ram_free_gb: float) -> tuple[bool, str]:
+    """Whether a quant fits free VRAM+RAM, with a human reason."""
+    level = _quant_level(quant)
+    ws = model.get("fit", {}).get("gpu_working_set_gb", {}).get(level, 2.6)
+    needs_ram = quant["gb"]
+    needs_vram = ws
+    ram_ok = needs_ram <= ram_free_gb * HEADROOM
+    vram_ok = needs_vram <= gpu_free_gb * HEADROOM
+    if ram_ok and vram_ok:
+        return True, f"✓ fits ({needs_ram:.1f} GB RAM ≤ {ram_free_gb * HEADROOM:.1f}, VRAM ~{needs_vram:.1f} GB)"
+    parts = []
+    if not ram_ok:
+        parts.append(f"needs {needs_ram:.1f} GB RAM (you have {ram_free_gb * HEADROOM:.1f} usable)")
+    if not vram_ok:
+        parts.append(f"VRAM working set {needs_vram:.1f} GB > {gpu_free_gb * HEADROOM:.1f} usable")
+    return False, "✗ " + "; ".join(parts)
 
 
 def recommend_quant(model: dict, gpu_free_gb: float, ram_free_gb: float) -> tuple[dict | None, str]:
@@ -155,22 +168,29 @@ def recommend_quant(model: dict, gpu_free_gb: float, ram_free_gb: float) -> tupl
 
     fitting: list[tuple[dict, str]] = []
     for q in quants:
-        level = _quant_level(q)
-        ws = model["fit"].get("gpu_working_set_gb", {}).get(level, 2.6)
-        needs_ram = q["gb"]
-        needs_vram = ws
-        if needs_ram <= ram_free_gb * HEADROOM and needs_vram <= gpu_free_gb * HEADROOM:
-            fitting.append((q, f"fits (RAM {needs_ram:.1f} GB ≤ {ram_free_gb * HEADROOM:.1f}, "
-                              f"VRAM working set {needs_vram:.1f} GB ≤ {gpu_free_gb * HEADROOM:.1f})"))
+        ok, reason = _quant_fits(q, model, gpu_free_gb, ram_free_gb)
+        if ok:
+            fitting.append((q, reason))
     if not fitting:
         smallest = min(quants, key=lambda q: q["gb"])
         return smallest, (
             f"nothing fits with {HEADROOM:.0%} headroom — smallest ({smallest['gb']:.1f} GB) "
             f"will stream from disk; slower"
         )
-    # largest that fits (by size), tie-broken by 'recommended' flag
-    fitting.sort(key=lambda x: (-x[0]["gb"], not x[0].get("recommended", False)))
-    return fitting[0][0], fitting[0][1]
+    # largest that fits (by size)
+    largest = max(fitting, key=lambda x: x[0]["gb"])
+    return largest[0], largest[1]
+
+
+def quant_fit_report(model: dict, gpu_free_gb: float, ram_free_gb: float,
+                     recommended: dict | None = None) -> list[dict]:
+    """Per-quant fit status for the setup display (largest -> smallest)."""
+    rows = []
+    for q in model.get("quants", []):
+        ok, reason = _quant_fits(q, model, gpu_free_gb, ram_free_gb)
+        rows.append({"file": q["file"], "gb": q["gb"], "fits": ok, "reason": reason,
+                     "recommended": recommended is not None and q["file"] == recommended["file"]})
+    return rows
 
 
 # ---------------------------------------------------------------------------
