@@ -1,0 +1,33 @@
+# Hardware tiers used by setup recommendations and catalog fit checks (DESIGN.md §2).
+# Detection maps measured VRAM/RAM/disk to a tier; recommendations key off it.
+
+tiers:
+  - id: tiny
+    vram_gb: 4
+    ram_gb: 16
+    disk: nvme
+    notes: "Streaming-heavy; Q4 quantization effectively mandatory"
+
+  - id: small
+    vram_gb: 8
+    ram_gb: 32
+    disk: nvme
+    notes: "Primary target tier (DESIGN.md §2)"
+
+  - id: medium
+    vram_gb: 12
+    ram_gb: 32
+    disk: nvme
+    notes: "bf16 viable with RAM cache"
+
+  - id: roomy
+    vram_gb: 24
+    ram_gb: 64
+    disk: nvme
+    notes: "bf16 paths fully practical; streaming optional"
+
+# Detection notes:
+# - VRAM from nvidia-smi / NVML; RAM from /proc/meminfo
+# - NVMe detection: /sys/block/<dev>/queue/rotational == 0
+# - Non-NVMe disk: warn (streaming is I/O-bound, DESIGN.md §5.2)
+# - Low RAM (<16 GB): recommend Q4 entries only; warn on bf16

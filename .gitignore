@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Environment / secrets
+.env
+*.local
+
+# Model weights & generated artifacts — never commit these
+models/
+*.safetensors
+*.gguf
+*.ckpt
+*.pt
+outputs/
+*.png.tmp
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store

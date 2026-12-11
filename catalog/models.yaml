@@ -1,0 +1,51 @@
+# Curated model catalog (DESIGN.md §6.1).
+#
+# Discipline: an entry enters the catalog only with an oracle-verified engine
+# module + golden test (DESIGN.md §9). Repo IDs marked TBD are verified at the
+# milestone that needs them — never guessed into a runnable config.
+
+models:
+  - id: qwen-image-bf16
+    display: "Qwen-Image (bf16)"
+    family: qwen_image            # selects engine model module
+    capabilities: [t2i]
+    status: planned               # M1
+    sources:
+      transformer: "Qwen/Qwen-Image"          # 9 shards, ~40.9 GB bf16
+      text_encoder: "Qwen/Qwen2.5-VL-7B-Instruct"
+      vae: "TBD"                              # qwen-image-vae.safetensors — verify repo at M1
+    quant: bf16
+    defaults: { steps: 10, guidance: 2.5, resolution: 1024 }
+    fit:
+      vram_min_gb: 8              # hard floor with streaming
+      vram_recommended_gb: 12
+      ram_recommended_gb: 64      # bf16 wants RAM cache or fast NVMe
+    expected_time:
+      "8gb": "~8 min / 10 steps"
+      "4gb": "~25 min / 10 steps"
+    license: apache-2.0
+
+  - id: qwen-image-q4
+    display: "Qwen-Image (Q4_K_M)"
+    family: qwen_image
+    capabilities: [t2i]
+    status: planned               # M3
+    sources:
+      transformer: "TBD"          # GGUF repo verified at M3 (unsloth / Comfy-Org candidates)
+      text_encoder: "Qwen/Qwen2.5-VL-7B-Instruct"
+      vae: "TBD"
+    quant: q4_k_m
+    ram_cache_gb: 13
+    defaults: { steps: 10, guidance: 2.5, resolution: 1024 }
+    fit:
+      vram_min_gb: 4
+      vram_recommended_gb: 8
+      ram_recommended_gb: 32
+    expected_time:
+      "8gb": "~4 min / 10 steps"
+      "4gb": "~13 min / 10 steps"
+    license: apache-2.0
+
+  # --- M4 entries (repo IDs TBD, verify before adding) ---
+  # - id: qwen-image-edit-q4     (Qwen-Image-Edit family, capabilities: [t2i, edit])
+  # - id: qwen-image-21           (32 blocks; gate_up split on load)

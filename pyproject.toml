@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qi-engine"
+version = "0.1.0"
+description = "Drop-in image generation & editing server for Qwen self-hosters on small GPUs"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.1.0",
+    "safetensors>=0.4.0",
+    "tokenizers>=0.15",
+    "numpy>=1.24",
+    "Pillow>=10.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# Correctness oracle — DEV/TEST ONLY, never imported by the serving path (DESIGN.md §4.5).
+oracle = [
+    "diffusers",
+    "transformers",
+    "accelerate",
+]
+# GGUF format support for the io seeker (M3). Dequant math is ours; this is just
+# the format reader.
+gguf = ["gguf>=0.13"]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.4",
+]
+
+[project.scripts]
+qi-server = "qi.server.__main__:main"   # lands with M5
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "t1: synthetic architecture oracle tests (CPU, random weights)",
+    "t2: weight loading / keymap / dequant tests (needs disk, no GPU)",
+    "t3: end-to-end golden tests (needs GPU + real weights)",
+    "unit: pure unit tests (scheduler, budget, catalog, API)",
+]

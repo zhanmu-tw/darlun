@@ -1,0 +1,22 @@
+# QI Engine docker compose (DESIGN.md §6.6).
+#
+# Status: STUB — lands with M5. Planned shape:
+#
+# services:
+#   qi-engine:
+#     build: .
+#     ports: ["8080:8080"]
+#     environment:
+#       - QI_API_KEY=${QI_API_KEY:-}
+#     volumes:
+#       - qi-models:/models        # shared, resumable model cache
+#     deploy:
+#       resources:
+#         reservations:
+#           devices:
+#             - driver: nvidia
+#               count: 1
+#               capabilities: [gpu]
+#
+# volumes:
+#   qi-models:
