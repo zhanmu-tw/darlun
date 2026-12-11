@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import pytest
 
-from darlun.setup import detect_hardware, get_model, load_catalog, recommend_quant
+from darlun.setup import (
+    GPU,
+    Hardware,
+    assess_requirements,
+    detect_hardware,
+    get_model,
+    load_catalog,
+    recommend_quant,
+)
 
 
 def test_catalog_loads_and_has_21_entries():
@@ -138,3 +146,74 @@ def test_is_model_downloaded(tmp_path):
     (target / "vae").mkdir()
     (target / "vae" / "diffusion_pytorch_model.safetensors").write_text("x")
     assert is_model_downloaded(model, quant, target) is True
+
+
+# --- requirements gate ------------------------------------------------------
+
+MODEL = {  # mirrors the turbo entry: TE 17.5 GB, VAE 0.7, q4 working set 2.6
+    "fixed_sizes": {"text_encoder_gb": 17.5, "vae_gb": 0.7},
+    "fit": {"gpu_working_set_gb": {"q4": 2.6}, "min_free_vram_gb": 2.0, "min_free_ram_gb": 4.0},
+}
+QUANT = {"file": "x-Q4_K_M.gguf", "gb": 4.2, "level": "q4"}
+
+
+def _hw(gpu_free=30.0, ram_free=40.0, disk_free=100.0, gpus=None):
+    if gpus is None:
+        gpus = [GPU(index=0, name="RTX 3090", total_gb=24.0, free_gb=gpu_free)]
+    return Hardware(gpus=gpus, ram_total_gb=64.0, ram_free_gb=ram_free, disk_free_gb=disk_free)
+
+
+def test_assess_no_gpu_blocks():
+    a = assess_requirements(MODEL, QUANT, _hw(gpus=[]), nvme=True)
+    assert not a.can_run
+    assert any("CUDA" in b for b in a.blockers)
+
+
+def test_assess_vram_below_working_set_blocks():
+    # 1 GB free VRAM < min_free_vram_gb (2.0) -> cannot even load working set
+    a = assess_requirements(MODEL, QUANT, _hw(gpu_free=1.0), nvme=True)
+    assert not a.can_run
+    assert any("free VRAM" in b for b in a.blockers)
+
+
+def test_assess_vram_streaming_warns_not_blocks():
+    # 8 GB free: above the floor but below full-pin (4.2+2=6.2)... this actually
+    # fits pin; use 5 GB to be between floor (2) and pin-need (6.2)
+    a = assess_requirements(MODEL, QUANT, _hw(gpu_free=5.0), nvme=True)
+    assert a.can_run                      # runs (streams) — must NOT block
+    assert not a.fast_denoise
+    assert any("STREAM" in w for w in a.warnings)
+
+
+def test_assess_low_ram_warns_not_blocks_slow_encode():
+    # 10 GB free RAM: above min(4) but below TE-resident (17.5+2) -> encode slow
+    a = assess_requirements(MODEL, QUANT, _hw(ram_free=10.0), nvme=True)
+    assert a.can_run                      # runs — encode just streams (~8.5s)
+    assert not a.fast_encode
+    assert any("resident" in w for w in a.warnings)
+
+
+def test_assess_ram_below_min_blocks():
+    a = assess_requirements(MODEL, QUANT, _hw(ram_free=2.0), nvme=True)
+    assert not a.can_run
+    assert any("free RAM" in b for b in a.blockers)
+
+
+def test_assess_disk_too_small_blocks():
+    # model needs ~4.2+17.5+0.7 = 22.4 GB
+    a = assess_requirements(MODEL, QUANT, _hw(disk_free=10.0), nvme=True)
+    assert not a.can_run
+    assert any("disk" in b for b in a.blockers)
+
+
+def test_assess_full_path_clean():
+    a = assess_requirements(MODEL, QUANT, _hw(gpu_free=30.0, ram_free=40.0), nvme=True)
+    assert a.can_run and a.fast_encode and a.fast_denoise
+    assert not a.blockers and not a.warnings
+
+
+def test_assess_co_tenant_noted():
+    hw = _hw()
+    hw.processes = [{"pid": 1, "mem_gb": 36.0, "name": "strata"}]
+    a = assess_requirements(MODEL, QUANT, hw, nvme=True)
+    assert any("co-tenant" in n for n in a.notes)

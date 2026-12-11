@@ -19,13 +19,16 @@ from pathlib import Path
 
 from darlun.setup import (
     HEADROOM,
+    assess_requirements,
     detect_hardware,
+    detect_nvme,
     download_model,
     get_model,
     is_model_downloaded,
     load_catalog,
     quant_fit_report,
     recommend_quant,
+    requirements_summary,
     save_run_script,
 )
 
@@ -75,6 +78,22 @@ def cmd_check(catalog) -> int:
         if m.get("status", "").startswith("ready"):
             q = m.get("quants", [])
             print(f"  {m['id']}: {len(q)} quants, {q[0]['gb'] if q else '?'}-{q[-1]['gb'] if q else '?'} GB")
+
+    # requirements for the primary model at its recommended quant — the info a
+    # user needs before committing to a download (no prompts, read-only)
+    best = hw.best_gpu()
+    gpu_free = best.free_gb if best else 0.0
+    nvme = detect_nvme()
+    for m in catalog["models"]:
+        if m.get("status") != "ready":
+            continue
+        quant, _ = recommend_quant(m, gpu_free, hw.ram_free_gb)
+        if quant is None:
+            continue
+        a = assess_requirements(m, quant, hw, nvme=nvme)
+        print(f"\n{m['display']} — recommended {quant['file']} ({quant['gb']} GB)")
+        print(requirements_summary(a))
+        break
     return 0
 
 
@@ -144,6 +163,23 @@ def cmd_setup(args, catalog) -> int:
             except ValueError:
                 pass  # Enter (or non-numeric) -> keep the recommendation
 
+    # requirements gate — BEFORE downloading, so we never fetch 15+ GB for
+    # hardware that cannot run it. Hard floors block; fast-path shortfalls warn.
+    models_dir = Path(__file__).resolve().parent / "models"
+    nvme = detect_nvme(models_dir)
+    assessment = assess_requirements(model, quant, hw, nvme=nvme)
+    print()
+    print(requirements_summary(assessment))
+    if not assessment.can_run:
+        if not args.force:
+            print(
+                "\n✖ Cannot continue: hardware is below the minimum for this model.\n"
+                "  Free up VRAM/RAM/disk, pick a smaller quant, or re-run with --force to proceed anyway.",
+                file=sys.stderr,
+            )
+            return 2
+        print("  (--force: proceeding despite unmet minimum requirements)", file=sys.stderr)
+
     # download (skipped with a note when the files are already on disk)
     target = Path(__file__).resolve().parent / "models" / model["id"]
     if is_model_downloaded(model, quant, target):
@@ -156,6 +192,11 @@ def cmd_setup(args, catalog) -> int:
             print("skipping download (re-run to download).")
         else:
             download_model(model, quant, target)
+            # huggingface_hub renders live progress bars; on completion it can
+            # leave the cursor on a half-cleared line, so the interface/port
+            # prompts printed next would overlap the bar. Force a fresh line.
+            sys.stdout.write("\n")
+            sys.stdout.flush()
 
     # launch
     if args.no_launch:
@@ -163,12 +204,14 @@ def cmd_setup(args, catalog) -> int:
 
     # interface + port (prompted: the default port may be taken — e.g. strata
     # on 8080 — and local-only users want 127.0.0.1)
+    if not args.yes and (not args.host or not args.port):
+        print("\n── Interface ────────────────────────────────────────────")
     if args.host:
         host = args.host
     elif args.yes:
         host = "0.0.0.0"
     else:
-        host = _ask("\nBind interface [0.0.0.0 = all, 127.0.0.1 = local only]", "0.0.0.0")
+        host = _ask("Bind interface [0.0.0.0 = all, 127.0.0.1 = local only]", "0.0.0.0")
     if args.port:
         port = args.port
     elif args.yes:
@@ -244,6 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--vram-budget-gb", type=float, help="VRAM to pin for the model (default: fit-based)")
     p.add_argument("--ram-budget-gb", type=float, help="RAM cache budget (default: fit-based)")
     p.add_argument("--no-launch", action="store_true", help="download only, do not launch")
+    p.add_argument("--force", action="store_true", help="continue even if hardware is below the model's minimum requirements")
     args = p.parse_args(argv)
 
     catalog = load_catalog()
@@ -255,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
     explicit = (
         args.yes or args.model or args.quant or args.gpu is not None
         or args.port is not None or args.host or args.vram_budget_gb is not None
-        or args.ram_budget_gb is not None or args.no_launch
+        or args.ram_budget_gb is not None or args.no_launch or args.force
     )
     if not args.setup and not explicit:
         scripts = sorted(Path(__file__).resolve().parent.glob("run-*.sh"))

@@ -236,6 +236,162 @@ def quant_fit_report(model: dict, gpu_free_gb: float, ram_free_gb: float,
 
 
 # ---------------------------------------------------------------------------
+# hardware requirements assessment (gate + guidance)
+# ---------------------------------------------------------------------------
+#
+# Anchored to measured floors on the reference box (RTX 3090, Qwen-Image-2.1
+# Turbo, 1024px): full-pin denoise 6.3s; transformer streamed (8 GB budget)
+# denoise 67s (total 89s); text-encoder-resident encode 3s; streamed encode
+# 8.5s (21s when VRAM is *also* tight). Two kinds of requirement:
+#   * hard floor  — the model cannot run below it -> BLOCK.
+#   * fast path   — runs but far slower -> WARN, allow continue.
+# We only block on the hard floor so a small GPU that can still stream is never
+# wrongly locked out; everything else is an explicit, measured-speed warning.
+
+# VRAM the transformer pins fully when free_vram >= quant_gb + PIN_SLACK_GB
+# (activations + attention ctx beyond the weights). Below that it streams.
+PIN_SLACK_GB = 2.0
+# free RAM needed to keep the text encoder resident (its size + slack). Below
+# this, encode streams from disk instead of ~3s from RAM.
+TE_RESIDENT_SLACK_GB = 2.0
+
+
+def detect_nvme(path: Path | None = None) -> bool | None:
+    """True if the device backing ``path`` is non-rotational (SSD/NVMe).
+
+    Best-effort and fail-open: returns None when it can't tell (treated as
+    "don't warn"). Read-only: ``st_dev`` -> ``/sys/dev/block/<M>:<m>/rotational``.
+    """
+    import os
+
+    try:
+        target = path or Path.home()
+        while not target.exists():
+            target = target.parent
+        st = os.stat(target)
+        major, minor = os.major(st.st_dev), os.minor(st.st_dev)
+        for cand in (f"/sys/dev/block/{major}:{minor}/queue/rotational",
+                     f"/sys/dev/block/{major}:{minor}/rotational"):
+            p = Path(cand)
+            if p.exists():
+                return p.read_text().strip() == "0"
+    except OSError:
+        return None
+    return None
+
+
+@dataclass
+class Assessment:
+    blockers: list[str]
+    warnings: list[str]
+    notes: list[str]
+    fast_encode: bool   # text encoder can stay resident -> ~3s encode
+    fast_denoise: bool  # transformer can stay pinned -> roofline denoise
+
+    @property
+    def can_run(self) -> bool:
+        return not self.blockers
+
+
+def assess_requirements(
+    model: dict, quant: dict, hw: "Hardware", *, nvme: bool | None = True
+) -> Assessment:
+    """Gate + guidance for the selected model/quant against measured hardware."""
+    fit = model.get("fit", {})
+    fixed = model.get("fixed_sizes", {})
+    te_gb = fixed.get("text_encoder_gb", 17.5)
+    vae_gb = fixed.get("vae_gb", 1.4)
+    q_gb = quant["gb"]
+    ws_gb = fit.get("gpu_working_set_gb", {}).get(_quant_level(quant), 2.6)
+    min_vram = fit.get("min_free_vram_gb", 2.0)
+    min_ram = fit.get("min_free_ram_gb", 4.0)
+
+    gpu = hw.best_gpu()
+    vram = gpu.free_gb if gpu else 0.0
+    ram = hw.ram_free_gb
+
+    blockers: list[str] = []
+    warnings: list[str] = []
+    notes: list[str] = []
+
+    # --- GPU / VRAM -------------------------------------------------------
+    if gpu is None:
+        blockers.append(
+            "No NVIDIA CUDA GPU detected. Darlun needs a CUDA GPU with bf16 "
+            "tensor cores (Ampere/RTX 30-series or newer); CPU inference is not "
+            "a supported path for an 8B diffusion model."
+        )
+    else:
+        if vram < min_vram:
+            blockers.append(
+                f"GPU {gpu.index} has only {vram:.1f} GB free VRAM — below the "
+                f"{min_vram:.1f} GB needed to load even the streaming working set "
+                f"(VAE + one block + activations). Free VRAM or pick a smaller quant."
+            )
+        elif vram < q_gb + PIN_SLACK_GB:
+            warnings.append(
+                f"{vram:.1f} GB free VRAM < ~{q_gb + PIN_SLACK_GB:.1f} GB to keep the "
+                f"transformer fully pinned: it will STREAM between steps. Measured on "
+                f"a 3090 this took denoise from ~6s to ~60-70s (image still correct, "
+                f"just slow). A 24 GB card avoids this."
+            )
+
+    # --- RAM / text-encoder residency (the encode speed dial) -------------
+    if ram < min_ram:
+        blockers.append(
+            f"{ram:.1f} GB free RAM — below the {min_ram:.1f} GB floor to stream the "
+            f"text encoder / transformer. Close other workloads or add RAM."
+        )
+    fast_encode = ram >= te_gb + TE_RESIDENT_SLACK_GB
+    if not fast_encode and ram >= min_ram:
+        enc_note = "encode ~8.5s from NVMe" if nvme is not False else "encode 30s+ from a spinning/SSD-class disk"
+        warnings.append(
+            f"{ram:.1f} GB free RAM < ~{te_gb + TE_RESIDENT_SLACK_GB:.0f} GB to keep the "
+            f"{te_gb} GB text encoder resident, so it re-streams each prompt: "
+            f"{enc_note} instead of ~3s. Fast encode needs ~20 GB free RAM "
+            f"(on a shared box, reserve it by capping the co-tenant)."
+        )
+
+    # --- disk -------------------------------------------------------------
+    need_gb = q_gb + te_gb + vae_gb
+    if hw.disk_free_gb and hw.disk_free_gb < need_gb:
+        blockers.append(
+            f"Only {hw.disk_free_gb:.0f} GB free disk — this model needs ~{need_gb:.0f} GB "
+            f"(transformer {q_gb} + text encoder {te_gb} + VAE {vae_gb})."
+        )
+    if nvme is False and not fast_encode:
+        warnings.append(
+            "Non-NVMe disk + non-resident text encoder: prompt encoding is disk-bound "
+            "and will be very slow. NVMe is strongly recommended."
+        )
+
+    # --- co-tenant visibility --------------------------------------------
+    if hw.processes:
+        tenants = ", ".join(f"{p['name']} ({p['mem_gb']:.1f} GB)" for p in hw.processes[:4])
+        notes.append(f"GPU co-tenants detected: {tenants} — recommendations use *free* memory, not total.")
+
+    return Assessment(
+        blockers=blockers, warnings=warnings, notes=notes,
+        fast_encode=fast_encode,
+        fast_denoise=(gpu is not None and vram >= q_gb + PIN_SLACK_GB),
+    )
+
+
+def requirements_summary(a: Assessment) -> str:
+    """Multi-line human render of an assessment for the setup display."""
+    lines = ["── Requirements ───────────────────────────────────────────"]
+    for n in a.notes:
+        lines.append(f"  · {n}")
+    for w in a.warnings:
+        lines.append(f"  ⚠ {w}")
+    for b in a.blockers:
+        lines.append(f"  ✖ {b}")
+    if a.can_run and not a.warnings:
+        lines.append("  ✓ hardware meets the fast path for this model")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # download
 # ---------------------------------------------------------------------------
 
