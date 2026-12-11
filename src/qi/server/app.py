@@ -170,6 +170,15 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
     app.add_middleware(_SuppressCancelledMiddleware)
     app.state.manager = manager
 
+    # self-host the dashboard's font + any static assets (no CDN dependency)
+    from pathlib import Path as _Path
+
+    _static_dir = _Path(__file__).parent / "static"
+    if _static_dir.is_dir():
+        from fastapi.staticfiles import StaticFiles
+
+        app.mount("/static", StaticFiles(directory=str(_static_dir)), name="static")
+
     @app.get("/")
     def root():
         from fastapi.responses import RedirectResponse
@@ -306,121 +315,240 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
 
 HTML_PAGE = """<!doctype html>
 <html><head><meta charset="utf-8"><title>QI Engine</title><style>
-:root{--bg:#0e1116;--panel:#171c24;--line:#262d38;--txt:#dbe2ea;--dim:#7c8794;--acc:#4da3ff}
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--txt)}
-header{padding:.7rem 1.5rem;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:1rem}
-header h1{font-size:1.05rem;margin:0;font-weight:600}header small{color:var(--dim)}
-.tabs{display:flex;gap:.25rem;flex:1}
-.tab{background:none;border:0;color:var(--dim);padding:.4rem .75rem;cursor:pointer;font-size:.85rem;border-radius:.4rem}
-.tab:hover{color:var(--txt);background:#1b2230}
-.tab.active{color:var(--txt);background:#262c36;font-weight:600}
+@font-face{font-family:"Outfit";src:url("/static/fonts/outfit-latin-wght.woff2") format("woff2-variations");font-weight:100 900;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Outfit";src:url("/static/fonts/outfit-latin-ext-wght.woff2") format("woff2-variations");font-weight:100 900;font-display:swap;unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+:root{
+  --st-bg:#0e1113;--st-surface:#161a1d;--st-surface-2:#1d2226;
+  --st-line:#2a3036;--st-line-soft:#22272c;
+  --st-ink:#eef1f3;--st-ink-soft:#c7cdd3;--st-ink-muted:#8e979f;--st-icon:#c7cdd3;
+  --st-accent:#34d399;--st-accent-hover:#4ade80;--st-accent-ink:#052e20;
+  --st-accent-tint:rgba(52,211,153,.12);--st-accent-text:#4ade80;
+  --st-info:#3aa9ff;--st-info-tint:rgba(58,169,255,.12);--st-info-text:#7cc4ff;
+  --st-warn:#f5b53d;--st-warn-tint:rgba(245,181,61,.12);--st-warn-text:#f8c96a;
+  --st-danger:#ff5a6e;--st-danger-tint:rgba(255,90,110,.12);--st-danger-text:#ff8a98;
+  --st-focus:#7b93ff;--st-code-bg:#0a0c0e;--st-code-ink:#e6e9ec;
+  --st-sh-card:0 1px 2px rgba(0,0,0,.4);
+  --st-sh-bar:0 12px 32px rgba(0,0,0,.45),0 2px 6px rgba(0,0,0,.35);
+  --st-sh-pop:0 16px 48px rgba(0,0,0,.55),0 1px 3px rgba(0,0,0,.4);
+  --st-ease:cubic-bezier(.2,.7,.2,1);--st-dur:160ms;
+  --st-font:"Outfit",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --st-font-mono:ui-monospace,"SF Mono","Cascadia Code",Consolas,monospace;
+  --st-fs-xs:12px;--st-fs-sm:13px;--st-fs-md:14px;--st-fs-base:16px;--st-fs-lg:18px;--st-fs-xl:24px;--st-fs-stat:32px;
+  --st-r-sm:8px;--st-r-md:14px;--st-r-lg:20px;--st-r-xl:24px;--st-r-pill:9999px;
+  color-scheme:dark;
+}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;background:var(--st-bg);color:var(--st-ink);font-family:var(--st-font);font-size:var(--st-fs-base);line-height:1.55;-webkit-font-smoothing:antialiased}
+a{color:var(--st-accent-text);text-decoration:none}a:hover{text-decoration:underline}
+:focus-visible{outline:2px solid var(--st-focus);outline-offset:2px}
+/* header */
+.st-header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:16px;height:60px;padding:0 24px;background:var(--st-surface);border-bottom:1px solid var(--st-line)}
+.st-header__brand{font-weight:900;font-size:var(--st-fs-lg);letter-spacing:-.01em}
+.st-header__spacer{flex:1}
+/* status pill */
+.st-pill{display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 12px;border-radius:var(--st-r-pill);border:1px solid var(--st-line);background:var(--st-surface-2);font-size:var(--st-fs-sm);font-weight:500;color:var(--st-ink-soft);font-variant-numeric:tabular-nums}
+.st-pill__dot{width:8px;height:8px;border-radius:50%;background:var(--st-ink-muted)}
+.st-pill[data-state="generating"] .st-pill__dot,.st-pill[data-state="denoising"] .st-pill__dot,.st-pill[data-state="decoding"] .st-pill__dot{background:var(--st-accent);box-shadow:0 0 0 4px var(--st-accent-tint)}
+.st-pill[data-state="encoding"] .st-pill__dot{background:var(--st-info);box-shadow:0 0 0 4px var(--st-info-tint)}
+.st-pill[data-state="queued"] .st-pill__dot{background:var(--st-warn)}
+.st-pill[data-state="error"] .st-pill__dot{background:var(--st-danger)}
+/* tabs */
+.st-tabs{display:flex;gap:4px;padding:4px;background:var(--st-surface-2);border:1px solid var(--st-line);border-radius:var(--st-r-md)}
+.st-tab{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 14px;border:0;border-radius:10px;background:transparent;color:var(--st-ink-muted);font:500 var(--st-fs-md)/1 var(--st-font);cursor:pointer}
+.st-tab:hover{color:var(--st-ink)}
+.st-tab.active{background:var(--st-surface);color:var(--st-ink);font-weight:700;box-shadow:var(--st-sh-card)}
 .tabcontent{display:none}.tabcontent.active{display:block}
-.wrap{display:grid;grid-template-columns:1fr;gap:1rem;padding:1.5rem 1.5rem 1rem}
-.statsrow{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:1rem;padding:0 1.5rem 1.5rem}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:.5rem;padding:1rem}
-.panel h2{font-size:.8rem;margin:0 0 .75rem;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
-.bar{height:.65rem;background:#0a0d12;border-radius:.3rem;overflow:hidden;margin:.35rem 0 .6rem}
-.bar>i{display:block;height:100%;background:var(--acc);width:0;transition:width .5s}
-.metric{font-size:.85rem;display:flex;justify-content:space-between;color:var(--dim)}
-.metric b{color:var(--txt);font-weight:600}
-.gpu{padding:.4rem 0;border-bottom:1px dashed var(--line)}.gpu:last-child{border:0}
-table{width:100%;border-collapse:collapse;font-size:.85rem}
-th,td{text-align:left;padding:.45rem .5rem;border-bottom:1px solid var(--line)}
-th{color:var(--dim);font-weight:500;font-size:.75rem;text-transform:uppercase}
-.thumb{width:56px;height:56px;object-fit:cover;border-radius:.3rem;background:#000;cursor:zoom-in}
-.thumb:hover{outline:2px solid var(--acc)}
-.lb{position:fixed;inset:0;background:rgba(5,8,12,.88);display:none;align-items:center;justify-content:center;z-index:20;cursor:zoom-out;flex-direction:column;gap:1rem}
+/* layout */
+.monitor{max-width:min(100%,1200px);margin:0 auto;padding:24px;display:flex;flex-direction:column;gap:20px}
+.card-title{font-weight:700;font-size:var(--st-fs-base);color:var(--st-ink)}
+.muted{color:var(--st-ink-muted)}
+/* card */
+.st-card{background:var(--st-surface);border:1px solid var(--st-line);border-radius:var(--st-r-lg);box-shadow:var(--st-sh-card);padding:20px;min-width:0}
+/* state card */
+.state-card{display:flex;flex-direction:column;gap:12px}
+.state-card__head{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.state-card__row{display:flex;justify-content:space-between;gap:16px;font-size:var(--st-fs-sm);font-weight:500;font-variant-numeric:tabular-nums}
+/* progress */
+.st-progress{height:8px;border-radius:var(--st-r-pill);background:var(--st-surface-2);border:1px solid var(--st-line-soft);overflow:hidden}
+.st-progress__bar{height:100%;border-radius:inherit;background:var(--st-accent);transition:width var(--st-dur) var(--st-ease);width:0}
+.st-progress__bar.indeterminate{animation:sweep 1.4s var(--st-ease) infinite;width:40%}
+@keyframes sweep{0%{margin-left:-40%}100%{margin-left:100%}}
+.st-progress[data-tone="info"] .st-progress__bar{background:var(--st-info)}
+/* metrics grid */
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+.metric-card{padding:16px 20px}
+.st-metric{display:flex;flex-direction:column;gap:10px}
+.st-metric__label{display:flex;align-items:center;gap:8px;font-size:var(--st-fs-sm);font-weight:500;color:var(--st-ink-muted)}
+.st-metric__value{font-weight:900;font-size:var(--st-fs-stat);line-height:1;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.st-metric__value small{font-size:var(--st-fs-md);font-weight:500;color:var(--st-ink-muted);margin-left:4px}
+.st-metric__sub{font-size:var(--st-fs-xs);color:var(--st-ink-muted);font-variant-numeric:tabular-nums}
+/* table */
+.st-table{width:100%;border-collapse:collapse;font-size:var(--st-fs-md);font-variant-numeric:tabular-nums}
+.st-table th{text-align:left;font-weight:500;font-size:var(--st-fs-xs);letter-spacing:.04em;text-transform:uppercase;color:var(--st-ink-muted);padding:10px 12px;border-bottom:1px solid var(--st-line)}
+.st-table td{padding:12px;border-bottom:1px solid var(--st-line-soft);color:var(--st-ink-soft);vertical-align:top}
+.st-table tr:hover td{background:var(--st-surface-2)}
+/* badges */
+.st-badge{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:var(--st-r-pill);font-size:var(--st-fs-xs);font-weight:700;background:var(--st-surface-2);color:var(--st-ink-muted);border:1px solid var(--st-line)}
+.st-badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.st-badge.on[data-s="idle"]{background:var(--st-surface-2);color:var(--st-ink-soft);border-color:var(--st-line)}
+.st-badge.on[data-s="encoding"]{background:var(--st-info-tint);color:var(--st-info-text);border-color:transparent}
+.st-badge.on[data-s="denoising"],.st-badge.on[data-s="decoding"]{background:var(--st-accent-tint);color:var(--st-accent-text);border-color:transparent}
+.st-badge.on[data-s="queued"]{background:var(--st-warn-tint);color:var(--st-warn-text);border-color:transparent}
+.st-badge.on[data-s="error"]{background:var(--st-danger-tint);color:var(--st-danger-text);border-color:transparent}
+/* buttons */
+.st-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:42px;padding:0 18px;border-radius:var(--st-r-md);border:0;font:700 var(--st-fs-md)/1 var(--st-font);cursor:pointer;transition:background var(--st-dur),transform 120ms;text-decoration:none}
+.st-btn:active{transform:translateY(1px)}
+.st-btn--primary{background:var(--st-accent);color:var(--st-accent-ink);box-shadow:0 6px 16px rgba(16,185,129,.24),inset 0 1px 0 rgba(255,255,255,.18)}
+.st-btn--primary:hover{background:var(--st-accent-hover)}
+/* form */
+.st-input{height:44px;padding:0 14px;border-radius:var(--st-r-md);border:1.5px solid var(--st-line);background:var(--st-surface);color:var(--st-ink);font:400 var(--st-fs-md) var(--st-font)}
+.st-input:focus{outline:0;border-color:var(--st-focus);box-shadow:0 0 0 3px rgba(123,147,255,.2)}
+textarea.st-input{height:auto;min-height:48px;padding:10px 14px;resize:vertical;line-height:1.5}
+.gen-form{display:flex;flex-direction:column;gap:12px}
+.gen-bar{display:flex;align-items:center;gap:8px}
+.gen-bar .st-input{width:7rem;flex:none}
+.gen-bar .spacer{flex:1}
+/* thumbs + lightbox */
+.thumb{width:56px;height:56px;object-fit:cover;border-radius:var(--st-r-sm);background:#000;cursor:zoom-in;border:1px solid var(--st-line);display:block}
+.thumb:hover{outline:2px solid var(--st-accent)}
+.lb{position:fixed;inset:0;background:rgba(5,8,12,.88);display:none;align-items:center;justify-content:center;z-index:20;cursor:zoom-out;flex-direction:column;gap:16px}
 .lb.show{display:flex}
-.lb img{max-width:92vw;max-height:86vh;border-radius:.5rem;box-shadow:0 10px 50px rgba(0,0,0,.7)}
-.lb .lbmeta{display:flex;gap:1rem;align-items:center}
-.lb .lbdl{background:var(--acc);color:#fff;text-decoration:none;padding:.5rem 1rem;border-radius:.4rem;font-size:.85rem;font-weight:600}
-.dl{display:inline-block;margin-left:.6rem;color:var(--acc);text-decoration:none;font-size:.75rem}
-.about{margin:0 1.5rem 1.5rem;grid-column:1/-1}
-.about h3{font-size:.78rem;color:var(--acc);margin:1rem 0 .4rem;text-transform:uppercase;letter-spacing:.05em}
-.about .cols{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem}
-.about p{font-size:.85rem;color:var(--txt);line-height:1.5}
-.about ul.ep{margin:.2rem 0;padding:0;list-style:none}
-.about ul.ep li{font-size:.83rem;margin:.3rem 0;color:var(--txt)}
-code{background:#0a0d12;border:1px solid var(--line);padding:.1rem .35rem;border-radius:.25rem;font-size:.8rem;color:#9ecbff}
-pre.code{background:#0a0d12;border:1px solid var(--line);border-radius:.4rem;padding:.7rem .8rem;overflow-x:auto;font-size:.78rem;line-height:1.45;color:#c8d4e0}
-@media(max-width:760px){.about .cols{grid-template-columns:1fr}}
-.status{display:inline-block;padding:.1rem .45rem;border-radius:.9rem;font-size:.72rem}
-.err{color:#ff9b9b;font-size:.72rem;margin-top:.2rem;word-break:break-word}
-.pbar{height:.3rem;background:#0a0d12;border-radius:.15rem;overflow:hidden;margin-top:.35rem;max-width:220px}
-.pbar>i{display:block;height:100%;background:var(--acc);transition:width .4s}
-.ptxt{font-size:.7rem;color:var(--dim);margin-top:.15rem}
-.seq{display:flex;align-items:center;gap:.4rem;margin-top:.35rem;flex-wrap:wrap}
-.ph{font-size:.68rem;padding:.15rem .5rem;border-radius:.8rem;background:#262c36;color:#9aa6b2;text-transform:uppercase;letter-spacing:.04em;transition:all .3s}
-.ph.done{background:#12391f;color:#7ee2a0}
-.ph.active{background:#12394d;color:#7ecfee;animation:pulse 1.1s ease-in-out infinite}
+.lb img{max-width:92vw;max-height:86vh;border-radius:var(--st-r-md);box-shadow:var(--st-sh-pop)}
+.lbmeta{display:flex;gap:16px;align-items:center}
+/* sequential progress dots */
+.seq{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
+.ph{font-size:11px;font-weight:700;padding:2px 8px;border-radius:var(--st-r-pill);background:var(--st-surface-2);color:var(--st-ink-muted);text-transform:uppercase;letter-spacing:.04em;transition:all var(--st-dur)}
+.ph.done{background:var(--st-accent-tint);color:var(--st-accent-text)}
+.ph.active{background:var(--st-info-tint);color:var(--st-info-text);animation:pulse 1.1s ease-in-out infinite}
 .dots{display:inline-flex;gap:2px;align-items:center}
-.dot{width:5px;height:5px;border-radius:50%;background:#262c36;transition:background .2s}
-.dot.done{background:var(--acc)}
-.dot.current{background:var(--acc);animation:pulse .7s ease-in-out infinite}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
-.status.succeeded{background:#12391f;color:#7ee2a0}.status.running{background:#12394d;color:#7ecfee}
-.status.failed{background:#3d1519;color:#ff9b9b}.status.queued{background:#262c36;color:#9aa6b2}
-form{display:flex;gap:.5rem;margin-bottom:1rem}form input{flex:1;background:#0a0d12;border:1px solid var(--line);color:var(--txt);padding:.5rem .7rem;border-radius:.35rem}
-form button{background:var(--acc);border:0;color:#fff;padding:.5rem 1rem;border-radius:.35rem;cursor:pointer;font-weight:600}
-@media(max-width:760px){.wrap{grid-template-columns:1fr}}
+.dot{width:5px;height:5px;border-radius:50%;background:var(--st-surface-2);transition:background .2s}
+.dot.done{background:var(--st-accent)}
+.dot.current{background:var(--st-accent);animation:pulse .7s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.ptxt{font-size:var(--st-fs-xs);color:var(--st-ink-muted)}
+/* status badges */
+.status{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:var(--st-r-pill);font-size:var(--st-fs-xs);font-weight:700;background:var(--st-surface-2);color:var(--st-ink-muted);border:1px solid var(--st-line)}
+.status::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.status.succeeded{background:var(--st-accent-tint);color:var(--st-accent-text);border-color:transparent}
+.status.running{background:var(--st-info-tint);color:var(--st-info-text);border-color:transparent}
+.status.failed{background:var(--st-danger-tint);color:var(--st-danger-text);border-color:transparent}
+.status.queued{background:var(--st-warn-tint);color:var(--st-warn-text);border-color:transparent}
+.err{color:var(--st-danger-text);font-size:var(--st-fs-xs);margin-top:4px;word-break:break-word}
+.dl{display:inline-block;margin-left:8px;color:var(--st-accent-text);text-decoration:none;font-size:var(--st-fs-xs)}
+/* about */
+.about-cols{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.about h3{font-size:var(--st-fs-sm);color:var(--st-accent-text);margin:20px 0 8px;text-transform:uppercase;letter-spacing:.05em;font-weight:700}
+.about h3:first-child{margin-top:0}
+.about p{font-size:var(--st-fs-md);color:var(--st-ink-soft);line-height:1.55;margin:0 0 8px}
+.about ul.ep{margin:0;padding:0;list-style:none}
+.about ul.ep li{font-size:var(--st-fs-md);margin:6px 0;color:var(--st-ink-soft)}
+code{background:var(--st-code-bg);border:1px solid var(--st-line);padding:1px 6px;border-radius:6px;font:400 .9em var(--st-font-mono);color:#9ecbff}
+pre.code{background:var(--st-code-bg);border:1px solid var(--st-line);border-radius:var(--st-r-md);padding:14px;overflow-x:auto;font:400 13px/1.6 var(--st-font-mono);color:var(--st-code-ink);margin:0}
+@media(max-width:760px){.about-cols{grid-template-columns:1fr}.monitor{padding:16px}.st-header{padding:0 16px}.metrics{grid-template-columns:1fr}}
 </style></head><body>
-<header>
-  <h1>QI Engine</h1>
-  <nav class="tabs">
-    <button class="tab active" data-tab="generate">Generate</button>
-    <button class="tab" data-tab="about">About</button>
+<header class="st-header">
+  <span class="st-header__brand">QI Engine</span>
+  <nav class="st-tabs">
+    <button class="st-tab active" data-tab="generate">Generate</button>
+    <button class="st-tab" data-tab="about">About</button>
   </nav>
-  <small id="model">__MODEL__ · __FAMILY__</small>
-  <small id="status" class="status">…</small>
+  <span class="st-header__spacer"></span>
+  <small class="muted" id="model">__MODEL__</small>
+  <span class="st-pill" id="status-pill"><span class="st-pill__dot"></span><span id="status">Idle</span></span>
 </header>
 <div id="tab-generate" class="tabcontent active">
-<div class="statsrow">
-  <div class="panel"><h2>GPU</h2><div id="gpus"></div></div>
-  <div class="panel"><h2>RAM</h2><div class="bar"><i id="rambar"></i></div>
-    <div class="metric"><span>free</span><b id="ramtxt">…</b></div></div>
-  <div class="panel"><h2>Info</h2>
-    <div class="metric"><span>pinned in VRAM</span><b id="mem-pinned">…</b></div>
-    <div class="metric"><span>VRAM resident</span><b id="mem-resident">…</b></div>
-    <div class="metric"><span>RAM cache (packed)</span><b id="mem-ram">…</b></div>
-    <div class="metric"><span>RAM cache hits</span><b id="mem-hits">…</b></div>
-    <div class="metric"><span>read from disk</span><b id="mem-diskread">…</b></div>
-    <div class="metric"><span>model on disk</span><b id="mem-disktotal">…</b></div>
+<div class="monitor">
+  <div class="st-card state-card">
+    <div class="state-card__head">
+      <span class="card-title">Engine state</span>
+      <span class="badges" id="state-badges">
+        <span class="st-badge on" data-s="idle">Idle</span>
+        <span class="st-badge" data-s="queued">Queued</span>
+        <span class="st-badge" data-s="encoding">Encoding</span>
+        <span class="st-badge" data-s="denoising">Denoising</span>
+        <span class="st-badge" data-s="decoding">Decoding</span>
+        <span class="st-badge" data-s="error">Error</span>
+      </span>
+    </div>
+    <div class="state-card__row">
+      <span id="state-label">Waiting for a request</span>
+      <span class="muted" id="state-detail"></span>
+    </div>
+    <div class="st-progress"><div class="st-progress__bar" id="state-bar"></div></div>
   </div>
-</div>
-<div class="wrap">
-  <div class="panel"><h2>Generate</h2>
-    <form id="genform"><input id="prompt" placeholder="prompt" value="a tiny orange cat on a windowsill">
-      <input id="size" placeholder="1024" style="max-width:6rem"><button>Generate</button></form>
-    <h2>Recent</h2><div id="jobs"><p style="color:var(--dim)">loading…</p></div></div>
+
+  <div class="metrics">
+    <div class="st-card metric-card"><div class="st-metric">
+      <span class="st-metric__label" title="The GPU this engine runs on">GPU</span>
+      <span class="st-metric__value" id="gpu-value">–</span>
+      <span class="st-metric__sub" id="gpu-sub">…</span>
+    </div></div>
+    <div class="st-card metric-card"><div class="st-metric">
+      <span class="st-metric__label" title="Host system memory">System RAM</span>
+      <span class="st-metric__value" id="ram-value">–</span>
+      <span class="st-metric__sub" id="ram-sub">…</span>
+    </div></div>
+    <div class="st-card metric-card"><div class="st-metric">
+      <span class="st-metric__label" title="Weights kept resident in VRAM (the pin set)">Pinned in VRAM</span>
+      <span class="st-metric__value" id="mem-pinned-v">–</span>
+      <span class="st-metric__sub" id="mem-pinned-s">…</span>
+    </div></div>
+    <div class="st-card metric-card"><div class="st-metric">
+      <span class="st-metric__label" title="Packed weights cached in RAM (streamed per step)">RAM cache</span>
+      <span class="st-metric__value" id="mem-ram-v">–</span>
+      <span class="st-metric__sub" id="mem-ram-s">…</span>
+    </div></div>
+    <div class="st-card metric-card"><div class="st-metric">
+      <span class="st-metric__label" title="Model files on disk">Model on disk</span>
+      <span class="st-metric__value" id="mem-disk-v">–</span>
+      <span class="st-metric__sub" id="mem-disk-s">…</span>
+    </div></div>
+  </div>
+
+  <form class="st-card gen-form" id="genform">
+    <span class="card-title">Generate</span>
+    <textarea class="st-input" id="prompt" rows="2" placeholder="Describe the image…"></textarea>
+    <div class="gen-bar">
+      <input class="st-input" id="size" placeholder="1024">
+      <span class="spacer"></span>
+      <button class="st-btn st-btn--primary" type="submit">Generate</button>
+    </div>
+  </form>
+
+  <div class="st-card">
+    <span class="card-title">Recent</span>
+    <div id="jobs"><p class="muted">loading…</p></div>
+  </div>
 </div>
 </div>
 <div id="tab-about" class="tabcontent">
-<div class="panel about">
-  <h2>About / API</h2>
-  <div class="cols">
-    <div>
-      <h3>Engine</h3>
-      <p>QI Engine — self-hosted <b>Qwen-Image 2.1</b> on small GPUs. Weights stream through a
-      GPU → RAM → disk hierarchy (layer-streaming with a VRAM pin set, tiled VAE decode, GGUF
-      quantization), verified bit-exact against the diffusers reference. Model: <code>__MODEL__</code>
-      · family <code>__FAMILY__</code> · serving at <code>/v1/images</code>.</p>
-      <h3>Integrations</h3>
-      <p>OpenWebUI: Settings → Images &amp; Videos → OpenAI-compatible → base URL <code>http://HOST:8081</code>.
-      MCP / agents: point the image tool at <code>POST /v1/images/generations</code>.</p>
+<div class="monitor">
+  <div class="st-card about">
+    <h2 class="card-title">About</h2>
+    <div class="about-cols">
+      <div>
+        <h3>Engine</h3>
+        <p>QI Engine — self-hosted <b>Qwen-Image 2.1</b> on small GPUs. Weights stream through a
+        GPU → RAM → disk hierarchy (layer-streaming with a VRAM pin set, tiled VAE decode, GGUF
+        quantization), verified bit-exact against the diffusers reference. Model: <code>__MODEL__</code>
+        · family <code>__FAMILY__</code> · serving at <code>/v1/images</code>.</p>
+        <h3>Integrations</h3>
+        <p>OpenWebUI: Settings → Images &amp; Videos → OpenAI-compatible → base URL <code>http://HOST:8081</code>.
+        MCP / agents: point the image tool at <code>POST /v1/images/generations</code>.</p>
+      </div>
+      <div>
+        <h3>Endpoints</h3>
+        <ul class="ep">
+          <li><code>POST /v1/images/generations</code> — OpenAI-compatible (sync)</li>
+          <li><code>POST /v1/images/jobs</code> — async, returns <code>{"job_id"}</code></li>
+          <li><code>GET /v1/images/jobs/{id}</code> — status + result</li>
+          <li><code>GET /v1/images/jobs/{id}/download</code> — PNG file</li>
+          <li><code>GET /v1/models</code> · <code>/health</code> · <code>/v1/system</code></li>
+        </ul>
+      </div>
     </div>
-    <div>
-      <h3>Endpoints</h3>
-      <ul class="ep">
-        <li><code>POST /v1/images/generations</code> — OpenAI-compatible (sync)</li>
-        <li><code>POST /v1/images/jobs</code> — async, returns <code>{"job_id"}</code></li>
-        <li><code>GET /v1/images/jobs/{id}</code> — status + result</li>
-        <li><code>GET /v1/images/jobs/{id}/download</code> — PNG file</li>
-        <li><code>GET /v1/models</code> · <code>/health</code> · <code>/v1/system</code></li>
-      </ul>
-    </div>
-  </div>
-  <h3>Try it</h3>
-  <pre class="code"># synchronous, OpenAI-compatible
+    <h3>Try it</h3>
+    <pre class="code"># synchronous, OpenAI-compatible
 curl -X POST http://HOST:8081/v1/images/generations \
   -H 'Content-Type: application/json' \
   -d '{"prompt": "a tiny orange cat on a windowsill", "size": "1024x1024", "seed": 42, "steps": 40}'
@@ -431,42 +559,71 @@ curl -X POST http://HOST:8081/v1/images/jobs \
   -d '{"prompt": "a tiny orange cat on a windowsill", "seed": 42}'
 curl http://HOST:8081/v1/images/jobs/JOB_ID          # -> status + result_b64
 curl http://HOST:8081/v1/images/jobs/JOB_ID/download -o cat.png</pre>
-  <h3>Parameters</h3>
-  <table>
-    <tr><th>param</th><th>type</th><th>default</th><th>notes</th></tr>
-    <tr><td><code>prompt</code></td><td>string</td><td>—</td><td>text description</td></tr>
-    <tr><td><code>size</code></td><td>string</td><td>"1024"</td><td>"WxH" or a square side</td></tr>
-    <tr><td><code>n</code></td><td>int</td><td>1</td><td>images per prompt</td></tr>
-    <tr><td><code>seed</code></td><td>int</td><td>random</td><td>reproducible output</td></tr>
-    <tr><td><code>steps</code></td><td>int</td><td>40</td><td>denoise steps (fewer = faster)</td></tr>
-    <tr><td><code>negative_prompt</code></td><td>string</td><td>—</td><td>what to avoid</td></tr>
-    <tr><td><code>cfg_scale</code></td><td>float</td><td>1.0</td><td>classifier-free guidance</td></tr>
-  </table>
+    <h3>Parameters</h3>
+    <table class="st-table">
+      <tr><th>param</th><th>type</th><th>default</th><th>notes</th></tr>
+      <tr><td><code>prompt</code></td><td>string</td><td>—</td><td>text description</td></tr>
+      <tr><td><code>size</code></td><td>string</td><td>"1024"</td><td>"WxH" or a square side</td></tr>
+      <tr><td><code>n</code></td><td>int</td><td>1</td><td>images per prompt</td></tr>
+      <tr><td><code>seed</code></td><td>int</td><td>random</td><td>reproducible output</td></tr>
+      <tr><td><code>steps</code></td><td>int</td><td>40</td><td>denoise steps (fewer = faster)</td></tr>
+      <tr><td><code>negative_prompt</code></td><td>string</td><td>—</td><td>what to avoid</td></tr>
+      <tr><td><code>cfg_scale</code></td><td>float</td><td>1.0</td><td>classifier-free guidance</td></tr>
+    </table>
+  </div>
 </div>
 </div>
 <div class="lb" id="lightbox" onclick="closeLightbox()">
   <img id="lightbox-img" alt="">
   <div class="lbmeta">
-    <a class="lbdl" id="lightbox-dl" href="#">↓ download</a>
+    <a class="st-btn st-btn--primary" id="lightbox-dl" href="#">↓ download</a>
   </div>
 </div>
 <script>
+const $ = id => document.getElementById(id);
+const gbFmt = b => (b/1e9).toFixed(2)+' GB';
 function renderHeader(h){
-  document.getElementById('model').textContent = h.model+' · '+h.family;
-  document.getElementById('status').textContent = h.status;
-  document.getElementById('status').className = 'status succeeded';
+  $('model').textContent = h.model;
+  $('model').title = h.model+' · '+h.family;
 }
-function renderGauges(s){
-  const g=document.getElementById('gpus'); g.innerHTML='';
-  (s.gpus||[]).forEach(x=>{
-    const pct = x.total_gb ? 100*(x.total_gb-x.free_gb)/x.total_gb : 0;
-    g.insertAdjacentHTML('beforeend', `<div class="gpu"><div class="metric"><span>GPU ${x.index} · ${x.name}</span><b>${x.free_gb.toFixed(1)} GB free</b></div>
-      <div class="bar"><i style="width:${pct}%"></i></div><div class="metric"><span>used ${(x.total_gb-x.free_gb).toFixed(1)} / ${x.total_gb.toFixed(0)} GB</span></div></div>`);
-  });
-  if(!(s.gpus||[]).length) g.innerHTML='<p style="color:var(--dim)">no GPU</p>';
-  const rpct = s.ram_total_gb ? 100*(s.ram_total_gb-s.ram_free_gb)/s.ram_total_gb : 0;
-  document.getElementById('rambar').style.width = rpct+'%';
-  document.getElementById('ramtxt').textContent = `${s.ram_free_gb.toFixed(1)} / ${s.ram_total_gb.toFixed(0)} GB`;
+function renderState(jobs){
+  const run = jobs.find(j=>j.status==='running');
+  const queued = jobs.find(j=>j.status==='queued');
+  const failed = jobs.find(j=>j.status==='failed');
+  let state = 'idle', label = 'Waiting for a request', detail = '';
+  let pct = 0, indet = false;
+  if(run){
+    const ph = (run.progress||{}).phase;
+    if(ph === 'encoding'){ state='encoding'; label='Encoding prompt'; detail='text encoder streaming from disk'; indet=true; }
+    else if(ph === 'denoising'){ state='denoising'; const t=run.progress.total||0; label=`Denoising ${(run.progress.step||0)+1}/${t}`; detail='diffusion steps'; pct=t?100*(run.progress.step+1)/t:0; }
+    else if(ph === 'decoding'){ state='decoding'; label='Decoding'; detail='tiled VAE decode'; pct=100; }
+    else { state='denoising'; label='Generating'; indet=true; }
+  } else if(queued){ state='queued'; label='Queued'; detail='waiting for the engine'; }
+  else if(failed){ state='error'; label='Error'; detail=failed.error||''; }
+  document.querySelectorAll('#state-badges .st-badge').forEach(b=>b.classList.toggle('on', b.dataset.s===state));
+  $('state-label').textContent = label;
+  $('state-detail').textContent = detail;
+  const bar = $('state-bar');
+  bar.classList.toggle('indeterminate', indet);
+  bar.style.width = indet ? '' : pct+'%';
+  $('status-pill').dataset.state = state;
+  $('status').textContent = label;
+}
+function renderSystem(s){
+  const g = (s.gpus||[])[0];
+  if(g){
+    const used = g.total_gb - g.free_gb;
+    $('gpu-value').innerHTML = `${g.free_gb.toFixed(1)}<small>GB free</small>`;
+    $('gpu-sub').textContent = `GPU ${g.index} · ${g.name} · used ${used.toFixed(1)} / ${g.total_gb.toFixed(0)} GB`;
+  } else {
+    $('gpu-value').textContent = '–';
+    $('gpu-sub').textContent = 'no GPU detected';
+  }
+  if(s.ram_total_gb){
+    const used = s.ram_total_gb - s.ram_free_gb;
+    $('ram-value').innerHTML = `${s.ram_free_gb.toFixed(1)}<small>/ ${s.ram_total_gb.toFixed(0)} GB</small>`;
+    $('ram-sub').textContent = `${used.toFixed(1)} GB used`;
+  }
 }
 const denoiseTotals = new Map();
 function seqHTML(j){
@@ -492,34 +649,33 @@ function seqHTML(j){
     `<span class="ptxt">${txt}</span></div>`;
 }
 function renderJobs(jobs){
-  const el=document.getElementById('jobs');
-  if(!jobs.length){ el.innerHTML='<p style="color:var(--dim)">none yet</p>'; return; }
-  el.innerHTML = '<table><tr><th></th><th>job</th><th>prompt</th><th>status</th><th>secs</th></tr>'+
+  const el=$('jobs');
+  if(!jobs.length){ el.innerHTML='<p class="muted">none yet</p>'; return; }
+  el.innerHTML = '<table class="st-table"><tr><th></th><th>job</th><th>prompt</th><th>status</th><th>secs</th></tr>'+
     jobs.map(j=>{
       const dlHref = `/v1/images/jobs/${j.id}/download`;
-      const img = (j.result_b64&&j.result_b64[0]) ? `<img class="thumb" src="data:image/png;base64,${j.result_b64[0]}" onclick="openLightbox(this.src, '${dlHref}')" title="click to enlarge">` : '<div class="thumb"></div>';
+      const img = (j.result_b64&&j.result_b64[0]) ? `<img class="thumb" src="data:image/png;base64,${j.result_b64[0]}" onclick="openLightbox(this.src,'${dlHref}')" title="click to enlarge">` : '<div class="thumb"></div>';
       const now = Date.now()/1000;
       const live = (j.status==='running' && j.started) ? `${(now-j.started).toFixed(0)}s` : ((j.started&&j.finished) ? (j.finished-j.started).toFixed(1) : '—');
       const prog = (j.status==='running') ? seqHTML(j) : '';
       const err = j.error ? `<div class="err">${j.error.replace(/</g,'&lt;')}</div>` : '';
-      const dl = (j.result_b64&&j.result_b64[0]) ? `<a class="dl" href="/v1/images/jobs/${j.id}/download">↓ download</a>` : '';
-      return `<tr><td>${img}</td><td>${j.id}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${prog}${err}${dl}</td><td><span class="status ${j.status}">${j.status}</span></td><td>${live}</td></tr>`;
+      const dl = (j.result_b64&&j.result_b64[0]) ? `<a class="dl" href="${dlHref}">↓ download</a>` : '';
+      return `<tr><td>${img}</td><td class="muted">${j.id.slice(0,8)}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${prog}${err}${dl}</td><td><span class="status ${j.status}">${j.status}</span></td><td>${live}</td></tr>`;
     }).join('')+'</table>';
 }
 function renderMemory(e){
   if(!e) return;
-  const gb = b => (b/1e9).toFixed(2)+' GB';
-  document.getElementById('mem-pinned').textContent = `${e.pinned_blocks}/${e.total_blocks} blocks · ${gb(e.pinned_bytes)}`;
-  document.getElementById('mem-resident').textContent = gb(e.resident_bytes);
-  document.getElementById('mem-ram').textContent = `${gb(e.ram_cache_bytes)} / ${gb(e.ram_cache_budget)} budget`;
+  $('mem-pinned-v').innerHTML = gbFmt(e.pinned_bytes).replace(' GB','<small>GB</small>');
+  $('mem-pinned-s').textContent = `${e.pinned_blocks}/${e.total_blocks} blocks · resident ${gbFmt(e.resident_bytes)}`;
   const n = e.ram_hits + e.ram_misses;
   const rate = n ? Math.round(100*e.ram_hits/n)+'%' : '—';
-  document.getElementById('mem-hits').textContent = `${e.ram_hits} hits · ${rate} served from RAM`;
-  document.getElementById('mem-diskread').textContent = gb(e.bytes_read);
-  document.getElementById('mem-disktotal').textContent = gb(e.disk_bytes);
+  $('mem-ram-v').innerHTML = gbFmt(e.ram_cache_bytes).replace(' GB','<small>GB</small>');
+  $('mem-ram-s').textContent = `${rate} served from RAM · ${e.ram_hits} hits`;
+  $('mem-disk-v').innerHTML = gbFmt(e.disk_bytes).replace(' GB','<small>GB</small>');
+  $('mem-disk-s').textContent = `read ${gbFmt(e.bytes_read)} from disk`;
 }
 function showTab(name){
-  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active', t.dataset.tab===name));
+  document.querySelectorAll('.st-tab').forEach(t=>t.classList.toggle('active', t.dataset.tab===name));
   document.querySelectorAll('.tabcontent').forEach(c=>c.classList.toggle('active', c.id==='tab-'+name));
 }
 function openLightbox(src, dl){
@@ -531,7 +687,7 @@ function closeLightbox(){
   document.getElementById('lightbox').classList.remove('show');
 }
 document.addEventListener('keydown', e=>{ if(e.key==='Escape') closeLightbox(); });
-document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click', ()=>showTab(t.dataset.tab)));
+document.querySelectorAll('.st-tab').forEach(t=>t.addEventListener('click', ()=>showTab(t.dataset.tab)));
 document.getElementById('genform').onsubmit = async (e)=>{
   e.preventDefault();
   const body = {prompt: document.getElementById('prompt').value};
@@ -549,9 +705,10 @@ const es = new EventSource('/dashboard/stream');
 es.addEventListener('state', (e)=>{
   const s = JSON.parse(e.data);
   renderHeader(s.health);
-  renderGauges(s.system);
+  renderState(s.jobs||[]);
+  renderSystem(s.system);
   renderMemory(s.engine);
   renderJobs(s.jobs||[]);
 });
-es.onerror = ()=>{ document.getElementById('status').textContent='offline'; document.getElementById('status').className='status failed'; };
+es.onerror = ()=>{ $('status').textContent='offline'; $('status-pill').dataset.state='error'; };
 </script></body></html>"""

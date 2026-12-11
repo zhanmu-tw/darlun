@@ -111,8 +111,9 @@ def test_dashboard_renders(client):
     assert "stub-model" in r.text          # header model label
     assert "Generate" in r.text             # the generate tab
     assert ">About<" in r.text              # the about tab (renamed)
-    assert "<h2>Info</h2>" in r.text        # the info panel
+    assert "Pinned in VRAM" in r.text       # the memory metric card
     assert "/v1/images/generations" in r.text
+    assert "outfit-latin-wght.woff2" in r.text  # self-hosted font
 
 
 def test_engine_endpoint(client):
