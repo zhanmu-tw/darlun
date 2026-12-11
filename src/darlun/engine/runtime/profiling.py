@@ -17,6 +17,7 @@ that shells out.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -105,8 +106,15 @@ def _parse_proc_rows(text: str) -> list[dict]:
     return rows
 
 
-def scan_gpus() -> list[GPUStatus]:
-    """Snapshot every GPU: memory, utilisation, and per-GPU foreign processes."""
+def scan_gpus(self_pid: int | None = None) -> list[GPUStatus]:
+    """Snapshot every GPU: memory, utilisation, and per-GPU foreign processes.
+
+    ``self_pid`` (default: the current process) is excluded from the foreign
+    process list, so a benchmark running inside its own engine doesn't flag
+    its own model as a co-tenant.
+    """
+    if self_pid is None:
+        self_pid = os.getpid()
     gpu_rows = _parse_gpu_rows(
         _run(["nvidia-smi", "--query-gpu=index,name,memory.total,memory.free,utilization.gpu",
               "--format=csv,noheader,nounits"]) or ""
@@ -117,10 +125,13 @@ def scan_gpus() -> list[GPUStatus]:
     uuid_by_index = _parse_uuid_rows(
         _run(["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader"]) or ""
     )
-    procs = _parse_proc_rows(
-        _run(["nvidia-smi", "--query-compute-apps=gpu_uuid,pid,used_memory,process_name",
-              "--format=csv,noheader,nounits"]) or ""
-    )
+    procs = [
+        p for p in _parse_proc_rows(
+            _run(["nvidia-smi", "--query-compute-apps=gpu_uuid,pid,used_memory,process_name",
+                  "--format=csv,noheader,nounits"]) or ""
+        )
+        if p["pid"] != self_pid
+    ]
     by_uuid: dict[str, list[dict]] = {}
     for p in procs:
         by_uuid.setdefault(p["gpu_uuid"], []).append(

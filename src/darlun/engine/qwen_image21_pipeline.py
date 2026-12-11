@@ -245,14 +245,14 @@ class DarlunQwenImage21Pipeline:
         finally:
             self.vae.disable_tiling()
 
-    @staticmethod
-    def _log_vram(tag: str):
-        if torch.cuda.is_available():
+    def _log_vram(self, tag: str):
+        if self.device.type == "cuda":
             logger.info(
-                "VRAM %s: allocated=%.2f GB (peak %.2f GB)",
+                "VRAM %s: allocated=%.2f GB (peak %.2f GB) on %s",
                 tag,
-                torch.cuda.memory_allocated() / 1e9,
-                torch.cuda.max_memory_allocated() / 1e9,
+                torch.cuda.memory_allocated(self.device) / 1e9,
+                torch.cuda.max_memory_allocated(self.device) / 1e9,
+                self.device,
             )
 
     def memory_report(self) -> dict:

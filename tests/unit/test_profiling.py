@@ -20,6 +20,30 @@ from darlun.engine.runtime.profiling import (
 )
 
 
+def test_scan_gpus_excludes_self_pid(monkeypatch):
+    """scan_gpus() drops the caller's own process, but keeps a real co-tenant."""
+    from darlun.engine.runtime import profiling
+
+    def fake_run(cmd):
+        joined = " ".join(cmd)
+        if "query-gpu=index,name" in joined:
+            return "0, NVIDIA GeForce RTX 3090, 24576, 4200, 93\n"
+        if "index,uuid" in joined:
+            return "0, GPU-aaaa\n"
+        if "query-compute-apps" in joined:
+            return (
+                "GPU-aaaa, 999, 20480, /opt/darlun/.venv/bin/python\n"
+                "GPU-aaaa, 4321, 16384, /opt/strata/terminal/engine/strata\n"
+            )
+        return None
+
+    monkeypatch.setattr(profiling, "_run", fake_run)
+    gpus = profiling.scan_gpus(self_pid=999)  # Darlun's own pid
+    assert len(gpus) == 1
+    assert [p["pid"] for p in gpus[0].processes] == [4321]  # only strata remains
+    assert gpus[0].busy  # genuine co-tenant still flagged
+
+
 def test_parse_gpu_rows():
     text = (
         "0, NVIDIA GeForce RTX 3090, 24576, 4200, 93\n"
