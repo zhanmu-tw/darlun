@@ -10,8 +10,9 @@ Checks (headers only — no tensor data is loaded):
 2. text_encoder: keymap covers every model parameter (transformers
    ``model.language_model.*`` layout, visual/lm_head skipped)
 3. vae: full strict coverage
-4. tokenizer: the hardcoded 34-token template prefix aligns exactly
-   (tokenize(template-only) == 34 tokens) — the recipe's drop_idx contract
+4. tokenizer: the recipe's drop_idx contract — the template's prefix (before
+   ``{}``) tokenizes to exactly 34 tokens and neither boundary merges, so
+   drop_idx=34 keeps exactly [prompt tokens][suffix]
 """
 
 from __future__ import annotations
@@ -146,7 +147,15 @@ def test_vae_full_coverage(model_dir):
 
 @pytest.mark.t2
 def test_tokenizer_34_token_alignment(model_dir):
-    """The recipe's TEMPLATE_START_IDX=34 contract against the real tokenizer."""
+    """The recipe's TEMPLATE_START_IDX=34 contract against the real tokenizer.
+
+    The contract: the template's PREFIX (everything before ``{}``) tokenizes to
+    exactly 34 tokens, so drop_idx=34 removes precisely the system+user
+    scaffolding and keeps ``[prompt tokens][suffix]``. Note the full template
+    with an empty ``{}`` is 39 tokens (34 prefix + 5 suffix) — the suffix after
+    the prompt is NOT part of the drop region; measuring the empty template is
+    the wrong check.
+    """
     from transformers import AutoTokenizer
 
     from qi.engine.models.text_encoder.prompting import (
@@ -155,23 +164,29 @@ def test_tokenizer_34_token_alignment(model_dir):
     )
 
     tok = AutoTokenizer.from_pretrained(str(model_dir / "tokenizer"))
-    template_only = tok(
-        PROMPT_TEMPLATE_ENCODE.format(""), add_special_tokens=False
-    )["input_ids"]
-    assert len(template_only) == TEMPLATE_START_IDX, (
-        f"template tokenizes to {len(template_only)} tokens, recipe expects "
-        f"{TEMPLATE_START_IDX} — drop_idx would eat prompt tokens"
+    prefix, suffix = PROMPT_TEMPLATE_ENCODE.split("{}")
+
+    prefix_ids = tok(prefix, add_special_tokens=False)["input_ids"]
+    suffix_ids = tok(suffix, add_special_tokens=False)["input_ids"]
+    assert len(prefix_ids) == TEMPLATE_START_IDX, (
+        f"template prefix tokenizes to {len(prefix_ids)} tokens, recipe expects "
+        f"{TEMPLATE_START_IDX} — drop_idx would eat prompt tokens or leave "
+        f"scaffolding behind"
     )
 
-    with_prompt = tok(PROMPT_TEMPLATE_ENCODE.format("a tiny cat"), add_special_tokens=False)[
-        "input_ids"
-    ]
-    # boundary check: the first 34 tokens of the full sequence must be exactly
-    # the template tokens (no BPE merge across the template/prompt boundary)
-    assert with_prompt[:TEMPLATE_START_IDX] == template_only, (
-        "template/prompt boundary merges tokens — the recipe's drop_idx=34 "
-        "would not align for this tokenizer version"
+    prompt_text = "a tiny cat"
+    full = tok(PROMPT_TEMPLATE_ENCODE.format(prompt_text), add_special_tokens=False)["input_ids"]
+    # boundary checks: prefix and suffix tokenize identically in full context
+    # (no BPE merge across either boundary)
+    assert full[:TEMPLATE_START_IDX] == prefix_ids, "prefix boundary merges tokens"
+    assert full[len(full) - len(suffix_ids):] == suffix_ids, "suffix boundary merges tokens"
+
+    prompt_tokens = full[TEMPLATE_START_IDX:len(full) - len(suffix_ids)]
+    assert len(prompt_tokens) > 0, "prompt contributed no tokens"
+    assert tok.decode(prompt_tokens) == prompt_text, (
+        f"prompt tokens decode to {tok.decode(prompt_tokens)!r}, expected {prompt_text!r}"
     )
-    prompt_tokens = with_prompt[TEMPLATE_START_IDX:]
-    assert len(prompt_tokens) > 0, "prompt contributed no tokens after the template"
-    print(f"\ntokenizer: template={len(template_only)} tokens, prompt adds {len(prompt_tokens)}")
+    print(
+        f"\ntokenizer: prefix={len(prefix_ids)} (recipe {TEMPLATE_START_IDX}), "
+        f"suffix={len(suffix_ids)}, prompt adds {len(prompt_tokens)} tokens"
+    )
