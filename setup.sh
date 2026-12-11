@@ -49,6 +49,11 @@ echo "qi setup: installing dependencies (torch index: $TORCH_INDEX)"
 if ! "$VENV/bin/python" -c "import torch" 2>/dev/null; then
     "$VENV/bin/python" -m pip install --quiet torch --index-url "$TORCH_INDEX"
 fi
+# torchvision matches torch (needed by Qwen3VLProcessor's video sub-processor,
+# which AutoProcessor resolves even for text-only generation)
+if ! "$VENV/bin/python" -c "import torchvision" 2>/dev/null; then
+    "$VENV/bin/python" -m pip install --quiet torchvision --index-url "$TORCH_INDEX"
+fi
 
 # the runtime deps + server (editable repo install covers pyyaml/hf_hub/etc.)
 "$VENV/bin/python" -m pip install --quiet -e "$REPO_DIR[server]" --no-deps
