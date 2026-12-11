@@ -1,0 +1,185 @@
+"""Weight seekers — lazy per-tensor reads from safetensors shards (DESIGN.md §5.1).
+
+M1 scope: disk (mmap via the safetensors lib) with an optional LRU RAM cache
+bounded by ``ram_budget_bytes``. GGUF seeking + dequant lands with M3.
+
+Shard discovery (directory mode):
+- any ``*index.json`` containing ``weight_map`` → key→shard map (diffusers
+  ``diffusion_pytorch_model.safetensors.index.json`` and transformers
+  ``model.safetensors.index.json`` layouts)
+- else every ``*.safetensors`` file, headers scanned for key discovery
+  (single-file layout, e.g. the official VAE)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections import OrderedDict
+from pathlib import Path
+from typing import Iterable
+
+import torch
+from safetensors import safe_open
+
+logger = logging.getLogger("qi.engine")
+
+
+class SafetensorsSeeker:
+    """Lazy per-tensor access to safetensors weights with optional RAM cache."""
+
+    def __init__(self, paths: str | Path | Iterable[str | Path], ram_budget_bytes: int = 0):
+        if isinstance(paths, (str, Path)):
+            self._keymap = self._discover(Path(paths))
+        else:
+            self._keymap = {}
+            for p in paths:
+                self._keymap.update(self._discover(Path(p)) if Path(p).is_dir() else self._single_file(Path(p)))
+        self._handles: dict[Path, object] = {}
+        self._cache: OrderedDict[str, torch.Tensor] = OrderedDict()
+        self._cache_bytes = 0
+        self.ram_budget_bytes = int(ram_budget_bytes)
+
+    # -- discovery ---------------------------------------------------------
+
+    @staticmethod
+    def _single_file(path: Path) -> dict[str, Path]:
+        keymap: dict[str, Path] = {}
+        with safe_open(path, framework="pt") as f:
+            for k in f.keys():
+                keymap[k] = path
+        return keymap
+
+    def _discover(self, directory: Path) -> dict[str, Path]:
+        if not directory.is_dir():
+            raise FileNotFoundError(f"seeker directory not found: {directory}")
+        index_files = sorted(directory.glob("*index.json"))
+        for idx_path in index_files:
+            try:
+                with open(idx_path) as fh:
+                    weight_map = json.load(fh).get("weight_map")
+            except (json.JSONDecodeError, OSError):
+                continue
+            if not isinstance(weight_map, dict):
+                continue
+            keymap = {}
+            for key, shard in weight_map.items():
+                shard_path = directory / shard
+                if shard_path.exists():
+                    keymap[key] = shard_path
+                else:
+                    logger.warning("index shard missing: %s", shard_path)
+            if keymap:
+                logger.debug("seeker: %d keys via index %s", len(keymap), idx_path.name)
+                return keymap
+        # no index: scan every safetensors file's header
+        return self._single_file_scan(directory)
+
+    def _single_file_scan(self, directory: Path) -> dict[str, Path]:
+        keymap: dict[str, Path] = {}
+        for path in sorted(directory.glob("*.safetensors")):
+            keymap.update(self._single_file(path))
+        if not keymap:
+            raise FileNotFoundError(f"no safetensors weights found in {directory}")
+        return keymap
+
+    # -- access --------------------------------------------------------------
+
+    def keys(self) -> list[str]:
+        return list(self._keymap)
+
+    def __contains__(self, key: str) -> bool:
+        return key in self._keymap
+
+    def __len__(self) -> int:
+        return len(self._keymap)
+
+    def _handle(self, path: Path):
+        h = self._handles.get(path)
+        if h is None:
+            h = safe_open(path, framework="pt")
+            self._handles[path] = h
+        return h
+
+    def get(self, key: str, device: str | torch.device | None = None, dtype: torch.dtype | None = None) -> torch.Tensor:
+        """Fetch one tensor (checkpoint dtype) and optionally convert device/dtype.
+
+        RAM cache (when budget > 0) stores the checkpoint-dtype CPU tensor;
+        conversions happen per-call so cached tensors are never mutated.
+        """
+        if key not in self._keymap:
+            raise KeyError(f"weight not found: {key}")
+        if key in self._cache:
+            tensor = self._cache[key]
+            self._cache.move_to_end(key)  # LRU touch
+        else:
+            tensor = self._handle(self._keymap[key]).get_tensor(key)
+            if self.ram_budget_bytes > 0:
+                self._cache_put(key, tensor)
+        if dtype is not None and tensor.dtype != dtype:
+            tensor = tensor.to(dtype)
+        if device is not None:
+            dev = torch.device(device)
+            if tensor.device != dev:
+                tensor = tensor.to(dev)
+        return tensor
+
+    def get_many(
+        self, keys: Iterable[str], device: str | torch.device | None = None, dtype: torch.dtype | None = None
+    ) -> dict[str, torch.Tensor]:
+        return {k: self.get(k, device=device, dtype=dtype) for k in keys}
+
+    def _cache_put(self, key: str, tensor: torch.Tensor) -> None:
+        self._cache[key] = tensor
+        self._cache_bytes += tensor.numel() * tensor.element_size()
+        while self.ram_budget_bytes > 0 and self._cache_bytes > self.ram_budget_bytes and self._cache:
+            _, evicted = self._cache.popitem(last=False)
+            self._cache_bytes -= evicted.numel() * evicted.element_size()
+
+    def cache_stats(self) -> dict:
+        return {"entries": len(self._cache), "bytes": self._cache_bytes, "budget": self.ram_budget_bytes}
+
+    def close(self) -> None:
+        for h in self._handles.values():
+            try:
+                h.close()
+            except Exception:  # pragma: no cover - best effort
+                pass
+        self._handles.clear()
+        self._cache.clear()
+        self._cache_bytes = 0
+
+
+class RemappedSeeker:
+    """View that translates our parameter names -> checkpoint keys.
+
+    Used for checkpoints whose layout differs from our module naming
+    (e.g. transformers' ``model.``-prefixed Qwen2.5-VL text encoder).
+    """
+
+    def __init__(self, inner: SafetensorsSeeker, remap: dict[str, str]):
+        """remap: our_key -> checkpoint_key."""
+        self._inner = inner
+        self._remap = remap
+        self._reverse = {v: k for k, v in remap.items()}
+
+    def keys(self) -> list[str]:
+        return list(self._remap)
+
+    def __contains__(self, key: str) -> bool:
+        return key in self._remap
+
+    def __len__(self) -> int:
+        return len(self._remap)
+
+    def get(self, key: str, device=None, dtype=None) -> torch.Tensor:
+        return self._inner.get(self._remap[key], device=device, dtype=dtype)
+
+    def get_many(self, keys, device=None, dtype=None):
+        return {k: self.get(k, device=device, dtype=dtype) for k in keys}
+
+    def cache_stats(self):
+        return self._inner.cache_stats()
+
+    def close(self):
+        self._inner.close()

@@ -16,6 +16,11 @@ dependencies = [
     "numpy>=1.24",
     "Pillow>=10.0",
     "pyyaml>=6.0",
+    # tokenizer fidelity: the 34-token template alignment is tokenizer-specific
+    # (T2-verified against the real Qwen tokenizer). Model math stays ours.
+    "transformers>=5.0",
+    # model downloads (resumable HF fetches in the loader/runbook)
+    "huggingface_hub>=0.26",
 ]
 
 [project.optional-dependencies]

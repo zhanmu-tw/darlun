@@ -16,6 +16,7 @@ seeds are reproducible across machines.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
@@ -43,6 +44,64 @@ class QiQwenImagePipeline:
         self.vae = vae
         self.schedule = schedule if schedule is not None else FlowMatchEulerSchedule()
         self.device = torch.device(device)
+
+    @classmethod
+    def from_pretrained(
+        cls,
+        model_dir: str,
+        *,
+        device: str | torch.device = "cpu",
+        dtype: torch.dtype = torch.float32,
+        vram_budget_gb: float = 8.0,
+        ram_budget_gb: float = 8.0,
+        stream: bool = True,
+        tokenizer=None,
+    ) -> "QiQwenImagePipeline":
+        """Assemble the pipeline from a diffusers-format model directory.
+
+        ``stream=True``: transformer/text-encoder built on the meta device and
+        streamed block-by-block through the seeker (M1 naive, synchronous);
+        the VAE stays resident (~254 MB). ``stream=False``: fully resident
+        (big-GPU path / testing). ``tokenizer``: inject a tokenizer callable
+        (tests); default loads the directory's HF fast tokenizer.
+        """
+        from qi.engine import loader
+
+        model_dir = Path(model_dir)
+        device = torch.device(device)
+        ram_budget_bytes = int(ram_budget_gb * 1e9)
+
+        transformer = loader.load_transformer(
+            model_dir / "transformer",
+            device=device, dtype=dtype, ram_budget_bytes=ram_budget_bytes, stream=stream,
+        )
+        text_encoder = loader.load_text_encoder(
+            model_dir / "text_encoder",
+            device=device, dtype=dtype, ram_budget_bytes=ram_budget_bytes, stream=stream,
+        )
+        vae = loader.load_vae(model_dir / "vae", device=device, dtype=dtype)
+        if tokenizer is None:
+            tokenizer = loader.load_tokenizer(model_dir / "tokenizer")
+
+        # M1 budget check: warn when the resident footprint exceeds the budget
+        # (pinning/enforcement lands with M2; naive streaming ignores it)
+        resident_bytes = 0
+        for mod in (transformer, text_encoder, vae):
+            for p in mod.parameters():
+                if p.device.type != "meta":
+                    resident_bytes += p.numel() * p.element_size()
+        if resident_bytes > vram_budget_gb * 1e9 and device.type == "cuda":
+            import logging
+
+            logging.getLogger("qi.engine").warning(
+                "resident footprint %.2f GB exceeds vram_budget %.2f GB "
+                "(M1 does not enforce pinning yet — M2 will)",
+                resident_bytes / 1e9, vram_budget_gb,
+            )
+
+        pipe = cls(transformer, text_encoder, tokenizer, vae, device=device)
+        pipe._stream_refs = (transformer, text_encoder)  # keep streamer/seeker refs explicit
+        return pipe
 
     # -- latents packing (diffusers _pack_latents / _unpack_latents, verbatim) --
 

@@ -1,0 +1,206 @@
+"""Model loading: diffusers-format directories -> our modules (DESIGN.md §4, M1).
+
+Layout (official Qwen/Qwen-Image repo, verified diffusers format):
+
+    model_dir/
+    ├── transformer/    config.json + diffusion_pytorch_model*.safetensors (+ index)
+    ├── text_encoder/   config.json + model*.safetensors (+ index)   [transformers format]
+    ├── vae/            config.json + diffusion_pytorch_model.safetensors
+    └── tokenizer/      tokenizer.json + tokenizer_config.json (AutoTokenizer)
+
+Keymaps:
+- transformer: identity (T1-proven)
+- vae: identity (T1-proven)
+- text_encoder: checkpoint keys carry a ``model.`` (or ``model.language_model.``)
+  prefix plus ``visual.*`` / ``lm_head.*`` entries we skip; prefix style is
+  detected from the actual keys, and full coverage of our module's parameters
+  is validated at load time.
+
+M1: streaming = meta-construct + NaiveBlockStreamer (naive, synchronous).
+``stream=False`` loads fully resident (big-GPU path / testing).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+import torch
+import torch.nn as nn
+from safetensors.torch import load_file
+
+from qi.engine.io.seekers import RemappedSeeker, SafetensorsSeeker
+from qi.engine.models.qwen_image.transformer import QwenImageTransformer
+from qi.engine.models.text_encoder.qwen25_vl import Qwen2_5VLTextEncoder
+from qi.engine.models.vae.qwen_image_vae import QwenImageVAE
+from qi.engine.runtime.streamer import NaiveBlockStreamer
+
+logger = logging.getLogger("qi.engine")
+
+_META = torch.device("meta")
+_SKIP_PREFIXES = ("visual.", "model.visual.", "lm_head.", "model.lm_head.")
+
+
+def _load_config(directory: Path) -> dict:
+    with open(directory / "config.json") as fh:
+        return json.load(fh)
+
+
+def _construct(cls, config: dict, *, meta: bool, **kwargs) -> nn.Module:
+    """Instantiate from a config dict, optionally on the meta device.
+
+    Meta is ONLY for the streaming path: load_state_dict onto meta params is a
+    silent no-op, so the resident path must construct with real (CPU) storage.
+    """
+    factory = cls.from_config_dict if hasattr(cls, "from_config_dict") else None
+    if meta:
+        with torch.device(_META):
+            return factory(config, **kwargs) if factory else cls(**config, **kwargs)
+    return factory(config, **kwargs) if factory else cls(**config, **kwargs)
+
+
+# ---------------------------------------------------------------------------
+# transformer
+# ---------------------------------------------------------------------------
+
+
+def load_transformer(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.float32,
+    ram_budget_bytes: int = 0,
+    stream: bool = True,
+) -> nn.Module:
+    directory = Path(directory)
+    config = _load_config(directory)
+
+    if not stream:
+        model = _construct(QwenImageTransformer, config, meta=False)
+        sd = {}
+        for st_file in sorted(directory.glob("*.safetensors")):
+            sd.update(load_file(str(st_file), device="cpu"))
+        model.load_state_dict(sd, strict=True)
+        return model.to(device=device, dtype=dtype).eval()
+
+    model = _construct(QwenImageTransformer, config, meta=True)
+
+    seeker = SafetensorsSeeker(directory, ram_budget_bytes=ram_budget_bytes)
+    streamer = NaiveBlockStreamer(
+        model, seeker, stream_prefixes=("transformer_blocks.",), device=device, dtype=dtype
+    )
+    streamer.model.eval()
+    # the streamer (and its seeker) stay alive via the forward hooks it
+    # registered on the model's blocks
+    return streamer.model
+
+
+# ---------------------------------------------------------------------------
+# text encoder
+# ---------------------------------------------------------------------------
+
+
+def _text_encoder_remap(checkpoint_keys: list[str], model_keys: list[str]) -> dict[str, str]:
+    """our_key -> checkpoint_key, with prefix-style detection.
+
+    Handles the transformers Qwen2.5-VL layouts:
+      A) "model.language_model.layers...", "model.visual...", "lm_head..."
+      B) "model.layers...", "model.embed_tokens...", "visual...", "lm_head..."
+      C) already our naming (identity)
+    """
+    if any(k.startswith("model.language_model.") for k in checkpoint_keys):
+        prefix = "model.language_model."
+    elif any(k.startswith("model.") for k in checkpoint_keys):
+        prefix = "model."
+    else:
+        prefix = ""
+
+    remap: dict[str, str] = {}
+    for k in checkpoint_keys:
+        if k.startswith(_SKIP_PREFIXES):
+            continue
+        if prefix and k.startswith(prefix):
+            our_key = k[len(prefix) :]
+            remap[our_key] = k
+        elif not prefix:
+            remap[k] = k
+
+    missing = [k for k in model_keys if k not in remap]
+    if missing:
+        raise KeyError(
+            f"text encoder checkpoint does not cover {len(missing)} model keys "
+            f"(first: {missing[:3]}; prefix style={prefix or 'none'})"
+        )
+    return remap
+
+
+def load_text_encoder(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.float32,
+    ram_budget_bytes: int = 0,
+    stream: bool = True,
+) -> nn.Module:
+    directory = Path(directory)
+    config = _load_config(directory)
+    text_config = config.get("text_config", config)
+
+    if not stream:
+        model = _construct(Qwen2_5VLTextEncoder, text_config, meta=False)
+        sd = {}
+        for st_file in sorted(directory.glob("*.safetensors")):
+            sd.update(load_file(str(st_file), device="cpu"))
+        remap = _text_encoder_remap(list(sd), [k for k, _ in model.named_parameters()])
+        sd = {our: sd[ckpt] for our, ckpt in remap.items()}
+        model.load_state_dict(sd, strict=True)
+        return model.to(device=device, dtype=dtype).eval()
+
+    model = _construct(Qwen2_5VLTextEncoder, text_config, meta=True)
+
+    seeker = SafetensorsSeeker(directory, ram_budget_bytes=ram_budget_bytes)
+    remap = _text_encoder_remap(seeker.keys(), [k for k, _ in model.named_parameters()])
+    streamer = NaiveBlockStreamer(
+        model,
+        RemappedSeeker(seeker, remap),
+        stream_prefixes=("layers.",),
+        device=device,
+        dtype=dtype,
+    )
+    streamer.model.eval()
+    return streamer.model
+
+
+# ---------------------------------------------------------------------------
+# vae (always resident — ~254 MB)
+# ---------------------------------------------------------------------------
+
+
+def load_vae(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.float32,
+) -> nn.Module:
+    directory = Path(directory)
+    config = _load_config(directory)
+    model = QwenImageVAE.from_config_dict(config)
+    sd = {}
+    for st_file in sorted(directory.glob("*.safetensors")):
+        sd.update(load_file(str(st_file), device="cpu"))
+    model.load_state_dict(sd, strict=True)
+    return model.to(device=device, dtype=dtype).eval()
+
+
+# ---------------------------------------------------------------------------
+# tokenizer
+# ---------------------------------------------------------------------------
+
+
+def load_tokenizer(directory: str | Path):
+    """HF fast tokenizer (transformers dep kept for tokenizer fidelity — the
+    34-token template alignment is tokenizer-specific; T2 verifies it)."""
+    from transformers import AutoTokenizer
+
+    return AutoTokenizer.from_pretrained(str(directory))

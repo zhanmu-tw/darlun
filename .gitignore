@@ -15,7 +15,8 @@ venv/
 *.local
 
 # Model weights & generated artifacts — never commit these
-models/
+# (anchored to the repo root so src/qi/engine/models/ source is NOT excluded)
+/models/
 *.safetensors
 *.gguf
 *.ckpt
