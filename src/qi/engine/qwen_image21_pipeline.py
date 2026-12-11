@@ -197,6 +197,35 @@ class QiQwenImage21Pipeline:
                 torch.cuda.max_memory_allocated() / 1e9,
             )
 
+    def memory_report(self) -> dict:
+        """Engine memory breakdown for the dashboard: VRAM (pinned/resident),
+        RAM cache (packed weights), and disk I/O (cumulative bytes streamed)."""
+        report = {
+            "vram_allocated_bytes": 0,
+            "pinned_blocks": 0, "total_blocks": 0,
+            "pinned_bytes": 0, "resident_bytes": 0, "streamed_bytes": 0,
+            "ram_cache_bytes": 0, "ram_cache_budget": 0,
+            "ram_hits": 0, "ram_misses": 0, "bytes_read": 0,
+        }
+        if torch.cuda.is_available():
+            report["vram_allocated_bytes"] = torch.cuda.memory_allocated()
+        streamer = getattr(self.transformer, "_streamer", None)
+        if streamer is not None:
+            report["pinned_blocks"] = getattr(streamer, "pin_blocks", 0)
+            report["total_blocks"] = report["pinned_blocks"] + len(getattr(streamer, "_specs", {}))
+            report["pinned_bytes"] = streamer.pinned_param_bytes()
+            report["resident_bytes"] = streamer.resident_param_bytes()
+            report["streamed_bytes"] = streamer.streamed_param_bytes()
+            seeker = getattr(streamer, "seeker", None)
+            if seeker is not None and hasattr(seeker, "cache_stats"):
+                cs = seeker.cache_stats()
+                report["ram_cache_bytes"] = cs.get("bytes", 0)
+                report["ram_cache_budget"] = cs.get("budget", 0)
+                report["ram_hits"] = cs.get("hits", 0)
+                report["ram_misses"] = cs.get("misses", 0)
+                report["bytes_read"] = cs.get("bytes_read", 0)
+        return report
+
     def _encode_prompt(self, prompt: str, device: torch.device, dtype: torch.dtype):
         """Returns (prompt_embeds (B, L, H), mask (B, L) or None, image_pad_mask (B, L) bool)."""
         self._onload_text_encoder()

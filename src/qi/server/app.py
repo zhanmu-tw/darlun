@@ -83,14 +83,35 @@ class _SuppressCancelledMiddleware:
 
 def create_app(pipeline, model_name: str, *, default_steps: int = 40,
                default_cfg: float = 1.0, family: str = "qwen_image21",
-               system_info: Any = None) -> Any:
+               system_info: Any = None, model_dir: Any = None) -> Any:
     """Build the FastAPI app around a loaded pipeline.
 
     ``system_info``: optional zero-arg callable returning a dict of GPU/RAM
     metrics (e.g. ``qi.setup.detect_hardware``) for ``/v1/system`` + dashboard.
+    ``model_dir``: optional Path to the model directory (for its on-disk size).
     """
     from fastapi import FastAPI, HTTPException
     from fastapi.responses import HTMLResponse, StreamingResponse
+
+    def _dir_size(path) -> int:
+        if path is None:
+            return 0
+        from pathlib import Path
+
+        p = Path(path)
+        if not p.is_dir():
+            return 0
+        return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+
+    _model_dir_size = _dir_size(model_dir)
+
+    def _engine_report():
+        report = {}
+        mr = getattr(pipeline, "memory_report", None)
+        if mr is not None:
+            report = mr()
+        report["disk_bytes"] = _model_dir_size
+        return report
 
     def _system_report():
         if system_info is None:
@@ -172,6 +193,7 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
                     state = {
                         "health": _health(),
                         "system": _system_report(),
+                        "engine": _engine_report(),
                         "jobs": [j.to_dict(include_result=True) for j in manager.recent(20)],
                     }
                     yield f"event: state\ndata: {json.dumps(state)}\n\n"
@@ -198,6 +220,10 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
     @app.get("/v1/system")
     def system():
         return _system_report()
+
+    @app.get("/v1/engine")
+    def engine():
+        return _engine_report()
 
     @app.get("/v1/images/jobs")
     def list_jobs(limit: int = 20):
@@ -278,6 +304,11 @@ HTML_PAGE = """<!doctype html>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--txt)}
 header{padding:1rem 1.5rem;border-bottom:1px solid var(--line);display:flex;align-items:baseline;gap:.75rem}
 header h1{font-size:1.1rem;margin:0;font-weight:600}header small{color:var(--dim)}
+.tabs{display:flex;gap:.25rem;padding:.6rem 1.5rem 0;border-bottom:1px solid var(--line)}
+.tab{background:none;border:0;color:var(--dim);padding:.55rem .9rem;cursor:pointer;font-size:.85rem;border-bottom:2px solid transparent}
+.tab:hover{color:var(--txt)}
+.tab.active{color:var(--acc);border-bottom:2px solid var(--acc);font-weight:600}
+.tabcontent{display:none}.tabcontent.active{display:block}
 .wrap{display:grid;grid-template-columns:320px 1fr;gap:1rem;padding:1.5rem}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:.5rem;padding:1rem}
 .panel h2{font-size:.8rem;margin:0 0 .75rem;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
@@ -313,6 +344,11 @@ form button{background:var(--acc);border:0;color:#fff;padding:.5rem 1rem;border-
 @media(max-width:760px){.wrap{grid-template-columns:1fr}}
 </style></head><body>
 <header><h1>QI Engine</h1><small id="model">__MODEL__ · __FAMILY__</small><small id="status" class="status">…</small></header>
+<nav class="tabs">
+  <button class="tab active" data-tab="generate">Generate</button>
+  <button class="tab" data-tab="about">About / API</button>
+</nav>
+<div id="tab-generate" class="tabcontent active">
 <div class="wrap">
   <div class="panel" id="syspanel"><h2>Hardware</h2><div id="gpus"></div>
     <h2 style="margin-top:1rem">RAM</h2><div class="bar"><i id="rambar"></i></div>
@@ -322,6 +358,17 @@ form button{background:var(--acc);border:0;color:#fff;padding:.5rem 1rem;border-
       <input id="size" placeholder="1024" style="max-width:6rem"><button>Generate</button></form>
     <h2>Recent</h2><div id="jobs"><p style="color:var(--dim)">loading…</p></div></div>
 </div>
+<div class="panel about" style="margin-bottom:1.5rem">
+  <h2>Memory — where the model lives</h2>
+  <div class="metric"><span>pinned in VRAM</span><b id="mem-pinned">…</b></div>
+  <div class="metric"><span>VRAM resident (head + VAE + TE)</span><b id="mem-resident">…</b></div>
+  <div class="metric"><span>RAM cache (packed weights)</span><b id="mem-ram">…</b></div>
+  <div class="metric"><span>RAM cache hits</span><b id="mem-hits">…</b></div>
+  <div class="metric"><span>read from disk (cumulative)</span><b id="mem-diskread">…</b></div>
+  <div class="metric"><span>model size on disk</span><b id="mem-disktotal">…</b></div>
+</div>
+</div>
+<div id="tab-about" class="tabcontent">
 <div class="panel about">
   <h2>About / API</h2>
   <div class="cols">
@@ -370,6 +417,7 @@ curl http://HOST:8081/v1/images/jobs/JOB_ID/download -o cat.png</pre>
     <tr><td><code>cfg_scale</code></td><td>float</td><td>1.0</td><td>classifier-free guidance</td></tr>
   </table>
 </div>
+</div>
 <script>
 function renderHeader(h){
   document.getElementById('model').textContent = h.model+' · '+h.family;
@@ -403,6 +451,23 @@ function renderJobs(jobs){
       return `<tr><td>${img}</td><td>${j.id}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${prog}${err}${dl}</td><td><span class="status ${j.status}">${j.status}</span></td><td>${live}</td></tr>`;
     }).join('')+'</table>';
 }
+function renderMemory(e){
+  if(!e) return;
+  const gb = b => (b/1e9).toFixed(2)+' GB';
+  document.getElementById('mem-pinned').textContent = `${e.pinned_blocks}/${e.total_blocks} blocks · ${gb(e.pinned_bytes)}`;
+  document.getElementById('mem-resident').textContent = gb(e.resident_bytes);
+  document.getElementById('mem-ram').textContent = `${gb(e.ram_cache_bytes)} / ${gb(e.ram_cache_budget)} budget`;
+  const n = e.ram_hits + e.ram_misses;
+  const rate = n ? Math.round(100*e.ram_hits/n)+'%' : '—';
+  document.getElementById('mem-hits').textContent = `${e.ram_hits} hits · ${rate} served from RAM`;
+  document.getElementById('mem-diskread').textContent = gb(e.bytes_read);
+  document.getElementById('mem-disktotal').textContent = gb(e.disk_bytes);
+}
+function showTab(name){
+  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active', t.dataset.tab===name));
+  document.querySelectorAll('.tabcontent').forEach(c=>c.classList.toggle('active', c.id==='tab-'+name));
+}
+document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click', ()=>showTab(t.dataset.tab)));
 document.getElementById('genform').onsubmit = async (e)=>{
   e.preventDefault();
   const body = {prompt: document.getElementById('prompt').value};
@@ -417,6 +482,7 @@ es.addEventListener('state', (e)=>{
   const s = JSON.parse(e.data);
   renderHeader(s.health);
   renderGauges(s.system);
+  renderMemory(s.engine);
   renderJobs(s.jobs||[]);
 });
 es.onerror = ()=>{ document.getElementById('status').textContent='offline'; document.getElementById('status').className='status failed'; };

@@ -100,9 +100,16 @@ def test_dashboard_renders(client):
     r = c.get("/dashboard")
     assert "text/html" in r.headers["content-type"]  # rendered, not raw JSON text
     assert "stub-model" in r.text          # header model label
-    assert "Generate" in r.text             # the submit form
-    assert "About / API" in r.text          # the about/docs section
+    assert "Generate" in r.text             # the generate tab
+    assert "About / API" in r.text          # the about tab
+    assert "Memory — where the model lives" in r.text  # the memory panel
     assert "/v1/images/generations" in r.text
+
+
+def test_engine_endpoint(client):
+    c, _ = client
+    e = c.get("/v1/engine").json()
+    assert "pinned_bytes" in e and "ram_cache_bytes" in e and "disk_bytes" in e
 
 
 def test_root_redirects_to_dashboard(client):
