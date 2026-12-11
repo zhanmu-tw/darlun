@@ -61,6 +61,25 @@ class GenRequest(BaseModel):
     cfg_scale: float | None = None
 
 
+class _SuppressCancelledMiddleware:
+    """Swallow the CancelledError raised by Starlette's SSE `listen_for_disconnect`
+    task when uvicorn force-cancels on graceful-shutdown timeout. Without this,
+    Ctrl-C logs a scary-looking (but harmless) "Exception in ASGI application"
+    traceback. The server is already exiting; there is nothing to report."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        try:
+            await self.app(scope, receive, send)
+        except asyncio.CancelledError:
+            pass
+
+
 def create_app(pipeline, model_name: str, *, default_steps: int = 40,
                default_cfg: float = 1.0, family: str = "qwen_image21",
                system_info: Any = None) -> Any:
@@ -69,7 +88,7 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
     ``system_info``: optional zero-arg callable returning a dict of GPU/RAM
     metrics (e.g. ``qi.setup.detect_hardware``) for ``/v1/system`` + dashboard.
     """
-    from fastapi import FastAPI, HTTPException
+    from fastapi import FastAPI, HTTPException, Request
     from fastapi.responses import HTMLResponse, StreamingResponse
 
     def _system_report():
@@ -120,6 +139,7 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
 
     manager = JobManager(_generate)
     app = FastAPI(title="QI Engine", version="0.1.0")
+    app.add_middleware(_SuppressCancelledMiddleware)
     app.state.manager = manager
 
     @app.get("/")
@@ -139,19 +159,25 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
         return _health()
 
     @app.get("/dashboard/stream")
-    async def dashboard_stream():
+    async def dashboard_stream(request: Request):
         """Single SSE stream of {health, system, jobs} — the dashboard opens
         one connection instead of polling three endpoints (which spammed logs)."""
 
         async def gen():
-            while True:
-                state = {
-                    "health": _health(),
-                    "system": _system_report(),
-                    "jobs": [j.to_dict(include_result=True) for j in manager.recent(20)],
-                }
-                yield f"event: state\ndata: {json.dumps(state)}\n\n"
-                await asyncio.sleep(2.0)
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        break  # browser closed — end the stream
+                    state = {
+                        "health": _health(),
+                        "system": _system_report(),
+                        "jobs": [j.to_dict(include_result=True) for j in manager.recent(20)],
+                    }
+                    yield f"event: state\ndata: {json.dumps(state)}\n\n"
+                    await asyncio.sleep(2.0)
+            except asyncio.CancelledError:
+                # server shutting down / connection dropped — end cleanly
+                return
 
         return StreamingResponse(gen(), media_type="text/event-stream")
 

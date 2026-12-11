@@ -102,11 +102,11 @@ def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
     logger.info("serving on http://%s:%d", args.host, args.port)
-    # graceful shutdown waits at most 5s (the dashboard's SSE stream is
-    # long-lived; without a timeout Ctrl-C would hang on "waiting for
-    # connections to close")
+    # graceful shutdown waits at most 2s (the dashboard's SSE stream is
+    # long-lived; the timeout lets Ctrl-C exit promptly, and the cancellation
+    # is swallowed cleanly by _SuppressCancelledMiddleware)
     uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level,
-                timeout_graceful_shutdown=5)
+                timeout_graceful_shutdown=2)
     return 0
 
 
