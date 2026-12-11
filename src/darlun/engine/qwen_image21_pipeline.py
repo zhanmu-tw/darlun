@@ -203,6 +203,15 @@ class DarlunQwenImage21Pipeline:
         if streamer is not None:
             streamer.onload_pinned()
 
+    def _needs_offload_for_decode(self) -> bool:
+        """True when free VRAM is too tight for a full-res VAE decode without
+        first offloading the transformer pin set (a co-tenant / small-GPU case).
+        On a card with headroom we decode in place — no offload/reload trip."""
+        if self.device.type != "cuda":
+            return False
+        free, _ = torch.cuda.mem_get_info(self.device)
+        return free < 3_000_000_000
+
     @staticmethod
     def _log_vram(tag: str):
         if torch.cuda.is_available():
@@ -406,16 +415,20 @@ class DarlunQwenImage21Pipeline:
             torch.tensor(self.vae.latents_std).view(1, z_dim, 1, 1, 1).to(latents.device, latents.dtype)
         )
         latents = latents * std + mean
-        # denoise is done: free the transformer pin set so the full-res VAE
-        # decode (no tiling) fits, then re-pin for the next request
-        self._offload_transformer()
+        # full-res VAE decode (no tiling). Only offload the pin set when VRAM is
+        # tight (co-tenant); otherwise decode in place and skip the offload/
+        # reload round-trip (which just adds latency on a card with headroom).
+        offload = self._needs_offload_for_decode()
+        if offload:
+            self._offload_transformer()
         try:
             image = self.vae.decode(latents)[:, :, 0]
         finally:
-            try:
-                self._onload_transformer()
-            except RuntimeError:
-                pass  # decode already failed; re-pin happens on the next request
+            if offload:
+                try:
+                    self._onload_transformer()
+                except RuntimeError:
+                    pass  # decode already failed; re-pin happens on the next request
 
         if output_type == "pt":
             return image

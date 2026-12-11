@@ -560,7 +560,7 @@ pre.code{background:var(--darlun-code-bg);border:1px solid var(--darlun-line);bo
       <div>
         <h3>Engine</h3>
         <p>Darlun — self-hosted <b>Qwen-Image 2.1</b> on small GPUs. Weights stream through a
-        GPU → RAM → disk hierarchy (layer-streaming with a VRAM pin set, tiled VAE decode, GGUF
+        GPU → RAM → disk hierarchy (layer-streaming with a VRAM pin set, full-res VAE decode, GGUF
         quantization), verified bit-exact against the diffusers reference. Model: <code>__MODEL__</code>
         · family <code>__FAMILY__</code> · serving at <code>/v1/images</code>.</p>
         <h3>Integrations</h3>
@@ -627,7 +627,7 @@ function renderState(jobs){
     const ph = (run.progress||{}).phase;
     if(ph === 'encoding'){ state='encoding'; label='Encoding prompt'; detail='text encoder streaming from disk'; indet=true; }
     else if(ph === 'denoising'){ state='denoising'; const t=run.progress.total||0; label=`Denoising ${(run.progress.step||0)+1}/${t}`; detail='diffusion steps'; pct=t?100*(run.progress.step+1)/t:0; }
-    else if(ph === 'decoding'){ state='decoding'; label='Decoding'; detail='tiled VAE decode'; pct=100; }
+    else if(ph === 'decoding'){ state='decoding'; label='Decoding'; detail='full-res VAE decode'; pct=100; }
     else { state='denoising'; label='Generating'; indet=true; }
   } else if(queued){ state='queued'; label='Queued'; detail='waiting for the engine'; }
   else if(failed){ state='error'; label='Error'; detail=failed.error||''; }
