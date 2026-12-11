@@ -140,6 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile-out", type=Path, default=None, help="write benchmark JSON to this path")
     parser.add_argument("--compile", action="store_true", help="torch.compile the VAE decode (opt-in, ULP-level approximation, faster)")
     parser.add_argument("--compile-transformer", action="store_true", help="torch.compile the transformer too (real-arithmetic RoPE; experimental)")
+    parser.add_argument("--te-quant", choices=["bf16", "q8"], default="bf16", help="text encoder precision: bf16 (default, bit-exact) or q8 (Q8_0 GGUF — halves bytes streamed off NVMe; requires a converted model-q8.gguf)")
     parser.add_argument("--log-level", default="info")
     args = parser.parse_args(argv)
 
@@ -169,6 +170,7 @@ def main(argv: list[str] | None = None) -> int:
             stream=not args.no_stream,
             compile=args.compile,
             compile_transformer=args.compile_transformer,
+            te_quant=args.te_quant,
         )
     else:
         from darlun.engine.qwen_image_pipeline import DarlunQwenImagePipeline
