@@ -102,6 +102,14 @@ def cmd_setup(args, catalog) -> int:
     if not hw.gpus:
         print("⚠ no GPU found — the server will run on CPU (slow, but works for smoke tests).", file=sys.stderr)
         gpu_idx = None
+    elif args.gpu is not None:
+        # honor an explicit --gpu (it must be a real device — scoring the gate
+        # against some other GPU would let a full card slip through)
+        if not any(g.index == args.gpu for g in hw.gpus):
+            print(f"GPU {args.gpu} not found (available: "
+                  f"{', '.join(str(g.index) for g in hw.gpus)})", file=sys.stderr)
+            return 1
+        gpu_idx = args.gpu
     else:
         for g in hw.gpus:
             print(g.describe())
@@ -114,6 +122,8 @@ def cmd_setup(args, catalog) -> int:
 
     gpu_free = hw.gpus[gpu_idx].free_gb if gpu_idx is not None else 0.0
     ram_free = hw.ram_free_gb
+    if gpu_idx is not None:
+        print(f"Using {hw.gpus[gpu_idx].describe()}")
 
     # model selection
     ready = [m for m in catalog["models"] if m.get("status") == "ready"]
@@ -167,7 +177,7 @@ def cmd_setup(args, catalog) -> int:
     # hardware that cannot run it. Hard floors block; fast-path shortfalls warn.
     models_dir = Path(__file__).resolve().parent / "models"
     nvme = detect_nvme(models_dir)
-    assessment = assess_requirements(model, quant, hw, nvme=nvme)
+    assessment = assess_requirements(model, quant, hw, nvme=nvme, gpu_free_gb=gpu_free)
     print()
     print(requirements_summary(assessment))
     if not assessment.can_run:

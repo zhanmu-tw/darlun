@@ -217,3 +217,14 @@ def test_assess_co_tenant_noted():
     hw.processes = [{"pid": 1, "mem_gb": 36.0, "name": "strata"}]
     a = assess_requirements(MODEL, QUANT, hw, nvme=True)
     assert any("co-tenant" in n for n in a.notes)
+
+
+def test_assess_scores_selected_gpu_not_best():
+    # user picks a nearly-full GPU (0.5 GB) while GPU 1 is free; the gate must
+    # score the SELECTED device and block, not the free one
+    gpus = [GPU(0, "3090", 24.0, 0.5), GPU(1, "3090", 24.0, 23.0)]
+    a = assess_requirements(MODEL, QUANT, _hw(gpus=gpus), nvme=True, gpu_free_gb=0.5)
+    assert not a.can_run
+    assert any("free VRAM" in b for b in a.blockers)
+    # and the same box scored on GPU 1 runs fine
+    assert assess_requirements(MODEL, QUANT, _hw(gpus=gpus), nvme=True, gpu_free_gb=23.0).can_run

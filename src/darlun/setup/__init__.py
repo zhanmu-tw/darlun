@@ -298,9 +298,14 @@ class Assessment:
 
 
 def assess_requirements(
-    model: dict, quant: dict, hw: "Hardware", *, nvme: bool | None = True
+    model: dict, quant: dict, hw: "Hardware", *, nvme: bool | None = True,
+    gpu_free_gb: float | None = None,
 ) -> Assessment:
-    """Gate + guidance for the selected model/quant against measured hardware."""
+    """Gate + guidance for the selected model/quant against measured hardware.
+
+    ``gpu_free_gb`` scores against a *specific* device (the one setup selected);
+    when None, uses the GPU with most free VRAM.
+    """
     fit = model.get("fit", {})
     fixed = model.get("fixed_sizes", {})
     te_gb = fixed.get("text_encoder_gb", 17.5)
@@ -311,7 +316,8 @@ def assess_requirements(
     min_ram = fit.get("min_free_ram_gb", 4.0)
 
     gpu = hw.best_gpu()
-    vram = gpu.free_gb if gpu else 0.0
+    # score against the selected device when one is given, else the freest GPU
+    vram = gpu_free_gb if gpu_free_gb is not None else (gpu.free_gb if gpu else 0.0)
     ram = hw.ram_free_gb
 
     blockers: list[str] = []
@@ -352,8 +358,8 @@ def assess_requirements(
         warnings.append(
             f"{ram:.1f} GB free RAM < ~{te_gb + TE_RESIDENT_SLACK_GB:.0f} GB to keep the "
             f"{te_gb} GB text encoder resident, so it re-streams each prompt: "
-            f"{enc_note} instead of ~3s. Fast encode needs ~20 GB free RAM "
-            f"(on a shared box, reserve it by capping the co-tenant)."
+            f"{enc_note} instead of ~3s. Fast encode needs ~{te_gb + TE_RESIDENT_SLACK_GB:.0f} GB "
+            f"free RAM (on a shared box, reserve it by capping the co-tenant)."
         )
 
     # --- disk -------------------------------------------------------------
