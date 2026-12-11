@@ -45,19 +45,14 @@ fi
 echo "qi setup: installing dependencies (torch index: $TORCH_INDEX)"
 "$VENV/bin/python" -m pip install --quiet --upgrade pip
 
-# torch first, from the chosen index, so it isn't pulled as a CPU wheel
-if ! "$VENV/bin/python" -c "import torch" 2>/dev/null; then
-    "$VENV/bin/python" -m pip install --quiet torch --index-url "$TORCH_INDEX"
-fi
-# torchvision matches torch (needed by Qwen3VLProcessor's video sub-processor,
-# which AutoProcessor resolves even for text-only generation)
-if ! "$VENV/bin/python" -c "import torchvision" 2>/dev/null; then
-    "$VENV/bin/python" -m pip install --quiet torchvision --index-url "$TORCH_INDEX"
+# torch + torchvision from the chosen index first (they must version-match;
+# pre-installing means the metadata install below leaves them alone)
+if ! "$VENV/bin/python" -c "import torch, torchvision" 2>/dev/null; then
+    "$VENV/bin/python" -m pip install --quiet torch torchvision --index-url "$TORCH_INDEX"
 fi
 
-# the runtime deps + server (editable repo install covers pyyaml/hf_hub/etc.)
-"$VENV/bin/python" -m pip install --quiet -e "$REPO_DIR[server]" --no-deps
-"$VENV/bin/python" -m pip install --quiet safetensors tokenizers numpy Pillow pyyaml \
-    "transformers>=5.0" "huggingface_hub>=0.26" fastapi uvicorn
+# everything else comes from the package's own dependency metadata — no
+# hand-maintained list to drift out of sync
+"$VENV/bin/python" -m pip install --quiet -e "$REPO_DIR[server]"
 
 exec "$VENV/bin/python" "$REPO_DIR/qi_setup.py" "$@"
