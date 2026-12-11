@@ -12,9 +12,17 @@ import argparse
 import json
 import logging
 import sys
+import os
 from pathlib import Path
 
 logger = logging.getLogger("qi.server")
+
+
+def _configure_cuda_allocator() -> None:
+    """expandable_segments reduces allocator fragmentation under the streaming
+    load (many small block allocations across denoise steps)."""
+    if "PYTORCH_CUDA_ALLOC_CONF" not in os.environ:
+        os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 
 
 def _detect_family(model_dir: Path) -> str:
@@ -58,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from qi.server.app import create_app
 
+    _configure_cuda_allocator()
     family = _detect_family(args.model_dir)
     device = f"cuda:{args.gpu}" if torch.cuda.is_available() else "cpu"
     if device != "cpu" and args.gpu >= torch.cuda.device_count():
@@ -93,7 +102,11 @@ def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
     logger.info("serving on http://%s:%d", args.host, args.port)
-    uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level)
+    # graceful shutdown waits at most 5s (the dashboard's SSE stream is
+    # long-lived; without a timeout Ctrl-C would hang on "waiting for
+    # connections to close")
+    uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level,
+                timeout_graceful_shutdown=5)
     return 0
 
 

@@ -162,8 +162,36 @@ class QiQwenImage21Pipeline:
 
     # -- prompt encoding (diffusers _get_qwen_prompt_embeds, T2I path) ----------
 
+    def _onload_text_encoder(self):
+        """Move the TE's resident (non-meta) params back to the GPU. The
+        streamed layers are materialized per-block by the streamer hooks."""
+        for p in self.text_encoder.parameters():
+            if not p.is_meta and p.device.type == "cpu":
+                p.data = p.data.to(self.device)
+
+    def _offload_text_encoder(self):
+        """Free the TE's resident VRAM (embed_tokens ~1.2 GB) after encoding —
+        it is not needed again until the next prompt."""
+        for p in self.text_encoder.parameters():
+            if not p.is_meta and p.device.type == "cuda":
+                p.data = p.data.detach().cpu()
+        streamer = getattr(self.text_encoder, "_streamer", None)
+        if streamer is not None:
+            streamer.release_resident_refs()
+
+    @staticmethod
+    def _log_vram(tag: str):
+        if torch.cuda.is_available():
+            logger.info(
+                "VRAM %s: allocated=%.2f GB (peak %.2f GB)",
+                tag,
+                torch.cuda.memory_allocated() / 1e9,
+                torch.cuda.max_memory_allocated() / 1e9,
+            )
+
     def _encode_prompt(self, prompt: str, device: torch.device, dtype: torch.dtype):
         """Returns (prompt_embeds (B, L, H), mask (B, L) or None, image_pad_mask (B, L) bool)."""
+        self._onload_text_encoder()
         # Qwen has no bos token: an empty string leaves the encoder nothing to read
         p = " " if not prompt else prompt
         txt = [PROMPT_TEMPLATE_T2I.format(p)]
@@ -247,10 +275,13 @@ class QiQwenImage21Pipeline:
         if progress_cb:
             progress_cb("encoding", 0, 1)
         prompt_embeds, prompt_mask, image_pad_mask = self._encode_prompt(prompt, device, enc_dtype)
+        self._log_vram("after encode")
         do_true_cfg = true_cfg_scale > 1 and negative_prompt is not None
         neg_embeds = neg_mask = neg_image_pad = None
         if do_true_cfg:
             neg_embeds, neg_mask, neg_image_pad = self._encode_prompt(negative_prompt, device, enc_dtype)
+        # the text encoder is done for this generation — free its ~1.2 GB embed table
+        self._offload_text_encoder()
 
         # 2. initial latents: packed noise, CPU-generator for reproducibility
         num_channels_latents = self.transformer.in_channels
@@ -310,6 +341,7 @@ class QiQwenImage21Pipeline:
         # 1.0's division-by-reciprocal) -> VAE
         if progress_cb:
             progress_cb("decoding", 1, 1)
+        self._log_vram("after denoise (pre-decode)")
         latents = self._unpack_latents(latents, height, width, vae_scale)
         latents = latents.to(next(self.vae.parameters()).dtype)
         z_dim = self.vae.z_dim

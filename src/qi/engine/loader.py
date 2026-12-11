@@ -93,6 +93,7 @@ def load_transformer(
     streamer.model.eval()
     # the streamer (and its seeker) stay alive via the forward hooks it
     # registered on the model's blocks
+    streamer.model._streamer = streamer  # lets the pipeline offload/onload resident tensors
     return streamer.model
 
 
@@ -169,6 +170,7 @@ def load_text_encoder(
         dtype=dtype,
     )
     streamer.model.eval()
+    streamer.model._streamer = streamer  # lets the pipeline offload/onload resident tensors
     return streamer.model
 
 
@@ -344,6 +346,7 @@ def load_transformer21(
         model, seeker, stream_prefixes=("transformer_blocks.",), device=device, dtype=dtype
     )
     streamer.model.eval()
+    streamer.model._streamer = streamer  # lets the pipeline offload/onload resident tensors
     return streamer.model
 
 
@@ -380,6 +383,7 @@ def load_text_encoder21(
         dtype=dtype,
     )
     streamer.model.eval()
+    streamer.model._streamer = streamer  # lets the pipeline offload/onload resident tensors
     return streamer.model
 
 

@@ -168,5 +168,11 @@ class NaiveBlockStreamer:
     def resident_param_bytes(self) -> int:
         return sum(t.numel() * t.element_size() for t in self._resident.values())
 
+    def release_resident_refs(self) -> None:
+        """Drop the streamer's references to resident tensors (their only
+        remaining owners are the module parameters). Lets a caller move the
+        module to another device and actually free the VRAM."""
+        self._resident.clear()
+
     def block_keys(self) -> list[str]:
         return [full_key for spec in self._specs.values() for _o, _p, full_key, _m in spec]
