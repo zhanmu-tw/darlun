@@ -23,7 +23,6 @@ import time
 from typing import Any
 
 from pydantic import BaseModel
-from starlette.requests import Request
 
 from .jobs import JobManager
 
@@ -188,15 +187,15 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
         return _health()
 
     @app.get("/dashboard/stream")
-    async def dashboard_stream(request: Request):
-        """Single SSE stream of {health, system, jobs} — the dashboard opens
-        one connection instead of polling three endpoints (which spammed logs)."""
+    async def dashboard_stream():
+        """Single SSE stream of {health, system, engine, jobs} — the dashboard
+        opens one connection instead of polling (which spammed logs). Client
+        disconnects are handled by Starlette's own listen_for_disconnect (which
+        cancels this generator); we just need to swallow the CancelledError."""
 
         async def gen():
             try:
                 while True:
-                    if await request.is_disconnected():
-                        break  # browser closed — end the stream
                     state = {
                         "health": _health(),
                         "system": _system_report(),
@@ -309,12 +308,12 @@ HTML_PAGE = """<!doctype html>
 <html><head><meta charset="utf-8"><title>QI Engine</title><style>
 :root{--bg:#0e1116;--panel:#171c24;--line:#262d38;--txt:#dbe2ea;--dim:#7c8794;--acc:#4da3ff}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--txt)}
-header{padding:1rem 1.5rem;border-bottom:1px solid var(--line);display:flex;align-items:baseline;gap:.75rem}
-header h1{font-size:1.1rem;margin:0;font-weight:600}header small{color:var(--dim)}
-.tabs{display:flex;gap:.25rem;padding:.6rem 1.5rem 0;border-bottom:1px solid var(--line)}
-.tab{background:none;border:0;color:var(--dim);padding:.55rem .9rem;cursor:pointer;font-size:.85rem;border-bottom:2px solid transparent}
-.tab:hover{color:var(--txt)}
-.tab.active{color:var(--acc);border-bottom:2px solid var(--acc);font-weight:600}
+header{padding:.7rem 1.5rem;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:1rem}
+header h1{font-size:1.05rem;margin:0;font-weight:600}header small{color:var(--dim)}
+.tabs{display:flex;gap:.25rem;flex:1}
+.tab{background:none;border:0;color:var(--dim);padding:.4rem .75rem;cursor:pointer;font-size:.85rem;border-radius:.4rem}
+.tab:hover{color:var(--txt);background:#1b2230}
+.tab.active{color:var(--txt);background:#262c36;font-weight:600}
 .tabcontent{display:none}.tabcontent.active{display:block}
 .wrap{display:grid;grid-template-columns:1fr;gap:1rem;padding:1.5rem 1.5rem 1rem}
 .statsrow{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:1rem;padding:0 1.5rem 1.5rem}
@@ -345,35 +344,36 @@ pre.code{background:#0a0d12;border:1px solid var(--line);border-radius:.4rem;pad
 .pbar{height:.3rem;background:#0a0d12;border-radius:.15rem;overflow:hidden;margin-top:.35rem;max-width:220px}
 .pbar>i{display:block;height:100%;background:var(--acc);transition:width .4s}
 .ptxt{font-size:.7rem;color:var(--dim);margin-top:.15rem}
-.seq{display:flex;align-items:center;gap:.35rem;margin-top:.3rem;flex-wrap:wrap}
-.ph{font-size:.68rem;padding:.1rem .45rem;border-radius:.8rem;background:#262c36;color:#9aa6b2;text-transform:uppercase;letter-spacing:.04em}
+.seq{display:flex;align-items:center;gap:.4rem;margin-top:.35rem;flex-wrap:wrap}
+.ph{font-size:.68rem;padding:.15rem .5rem;border-radius:.8rem;background:#262c36;color:#9aa6b2;text-transform:uppercase;letter-spacing:.04em;transition:all .3s}
 .ph.done{background:#12391f;color:#7ee2a0}
+.ph.active{background:#12394d;color:#7ecfee;animation:pulse 1.1s ease-in-out infinite}
 .dots{display:inline-flex;gap:2px;align-items:center}
-.dot{width:5px;height:5px;border-radius:50%;background:#262c36;transition:background .15s}
+.dot{width:5px;height:5px;border-radius:50%;background:#262c36;transition:background .2s}
 .dot.done{background:var(--acc)}
+.dot.current{background:var(--acc);animation:pulse .7s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
 .status.succeeded{background:#12391f;color:#7ee2a0}.status.running{background:#12394d;color:#7ecfee}
 .status.failed{background:#3d1519;color:#ff9b9b}.status.queued{background:#262c36;color:#9aa6b2}
 form{display:flex;gap:.5rem;margin-bottom:1rem}form input{flex:1;background:#0a0d12;border:1px solid var(--line);color:var(--txt);padding:.5rem .7rem;border-radius:.35rem}
 form button{background:var(--acc);border:0;color:#fff;padding:.5rem 1rem;border-radius:.35rem;cursor:pointer;font-weight:600}
 @media(max-width:760px){.wrap{grid-template-columns:1fr}}
 </style></head><body>
-<header><h1>QI Engine</h1><small id="model">__MODEL__ · __FAMILY__</small><small id="status" class="status">…</small></header>
-<nav class="tabs">
-  <button class="tab active" data-tab="generate">Generate</button>
-  <button class="tab" data-tab="about">About / API</button>
-</nav>
+<header>
+  <h1>QI Engine</h1>
+  <nav class="tabs">
+    <button class="tab active" data-tab="generate">Generate</button>
+    <button class="tab" data-tab="about">About</button>
+  </nav>
+  <small id="model">__MODEL__ · __FAMILY__</small>
+  <small id="status" class="status">…</small>
+</header>
 <div id="tab-generate" class="tabcontent active">
-<div class="wrap">
-  <div class="panel"><h2>Generate</h2>
-    <form id="genform"><input id="prompt" placeholder="prompt" value="a tiny orange cat on a windowsill">
-      <input id="size" placeholder="1024" style="max-width:6rem"><button>Generate</button></form>
-    <h2>Recent</h2><div id="jobs"><p style="color:var(--dim)">loading…</p></div></div>
-</div>
 <div class="statsrow">
   <div class="panel"><h2>GPU</h2><div id="gpus"></div></div>
   <div class="panel"><h2>RAM</h2><div class="bar"><i id="rambar"></i></div>
     <div class="metric"><span>free</span><b id="ramtxt">…</b></div></div>
-  <div class="panel"><h2>Memory — where the model lives</h2>
+  <div class="panel"><h2>Info</h2>
     <div class="metric"><span>pinned in VRAM</span><b id="mem-pinned">…</b></div>
     <div class="metric"><span>VRAM resident</span><b id="mem-resident">…</b></div>
     <div class="metric"><span>RAM cache (packed)</span><b id="mem-ram">…</b></div>
@@ -381,6 +381,12 @@ form button{background:var(--acc);border:0;color:#fff;padding:.5rem 1rem;border-
     <div class="metric"><span>read from disk</span><b id="mem-diskread">…</b></div>
     <div class="metric"><span>model on disk</span><b id="mem-disktotal">…</b></div>
   </div>
+</div>
+<div class="wrap">
+  <div class="panel"><h2>Generate</h2>
+    <form id="genform"><input id="prompt" placeholder="prompt" value="a tiny orange cat on a windowsill">
+      <input id="size" placeholder="1024" style="max-width:6rem"><button>Generate</button></form>
+    <h2>Recent</h2><div id="jobs"><p style="color:var(--dim)">loading…</p></div></div>
 </div>
 </div>
 <div id="tab-about" class="tabcontent">
@@ -451,18 +457,28 @@ function renderGauges(s){
   document.getElementById('rambar').style.width = rpct+'%';
   document.getElementById('ramtxt').textContent = `${s.ram_free_gb.toFixed(1)} / ${s.ram_total_gb.toFixed(0)} GB`;
 }
-function seqHTML(p){
+const denoiseTotals = new Map();
+function seqHTML(j){
+  const p = j.progress;
   if(!p) return '';
-  const encodeDone = p.phase !== 'encoding';
-  const decodeDone = p.phase === 'decoding';
+  if(p.phase === 'denoising') denoiseTotals.set(j.id, p.total);
+  const total = denoiseTotals.get(j.id) || 0;
+  const encodeDone = p.phase !== 'encoding', encodeActive = p.phase === 'encoding';
+  const decodeDone = p.phase === 'decoding', decodeActive = p.phase === 'decoding';
   let dots = '';
-  if(p.phase === 'denoising'){
-    for(let i=0;i<p.total;i++){ dots += `<span class="dot${i<=p.step?' done':''}"></span>`; }
+  if(total > 0){
+    const step = p.phase === 'denoising' ? p.step : (p.phase === 'decoding' ? total : -1);
+    for(let i=0;i<total;i++){
+      const cls = i < step ? ' done' : (i === step ? ' current' : '');
+      dots += `<span class="dot${cls}"></span>`;
+    }
   }
-  const txt = p.phase==='denoising' ? `${p.step+1}/${p.total}` : p.phase;
-  return `<div class="seq"><span class="ph${encodeDone?' done':''}">encode</span>`+
+  const txt = p.phase==='denoising' ? `${p.step+1}/${total}` : p.phase;
+  return `<div class="seq">`+
+    `<span class="ph${encodeDone?' done':encodeActive?' active':''}">encode</span>`+
     (dots?`<span class="dots">${dots}</span>`:'')+
-    `<span class="ph${decodeDone?' done':''}">decode</span><span class="ptxt">${txt}</span></div>`;
+    `<span class="ph${decodeDone?' done':decodeActive?' active':''}">decode</span>`+
+    `<span class="ptxt">${txt}</span></div>`;
 }
 function renderJobs(jobs){
   const el=document.getElementById('jobs');
@@ -472,7 +488,7 @@ function renderJobs(jobs){
       const img = (j.result_b64&&j.result_b64[0]) ? `<a href="/v1/images/jobs/${j.id}/download" title="download"><img class="thumb" src="data:image/png;base64,${j.result_b64[0]}"></a>` : '<div class="thumb"></div>';
       const now = Date.now()/1000;
       const live = (j.status==='running' && j.started) ? `${(now-j.started).toFixed(0)}s` : ((j.started&&j.finished) ? (j.finished-j.started).toFixed(1) : '—');
-      const prog = (j.status==='running') ? seqHTML(j.progress) : '';
+      const prog = (j.status==='running') ? seqHTML(j) : '';
       const err = j.error ? `<div class="err">${j.error.replace(/</g,'&lt;')}</div>` : '';
       const dl = (j.result_b64&&j.result_b64[0]) ? `<a class="dl" href="/v1/images/jobs/${j.id}/download">↓ download</a>` : '';
       return `<tr><td>${img}</td><td>${j.id}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${prog}${err}${dl}</td><td><span class="status ${j.status}">${j.status}</span></td><td>${live}</td></tr>`;
@@ -501,7 +517,11 @@ document.getElementById('genform').onsubmit = async (e)=>{
   const size = document.getElementById('size').value.trim();
   if(size) body.size = size;
   const r = await fetch('/v1/images/jobs',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
-  if(r.ok){ document.getElementById('prompt').value=''; } else alert('submit failed: '+r.status);
+  if(r.ok){
+    document.getElementById('prompt').value='';
+    // show the new job immediately instead of waiting for the next SSE tick
+    fetch('/v1/images/jobs?limit=20').then(x=>x.json()).then(j=>renderJobs(j.jobs||[]));
+  } else alert('submit failed: '+r.status);
 };
 // one SSE connection instead of polling /health + /v1/system + /v1/images/jobs
 const es = new EventSource('/dashboard/stream');

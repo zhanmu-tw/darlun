@@ -110,8 +110,8 @@ def test_dashboard_renders(client):
     assert "text/html" in r.headers["content-type"]  # rendered, not raw JSON text
     assert "stub-model" in r.text          # header model label
     assert "Generate" in r.text             # the generate tab
-    assert "About / API" in r.text          # the about tab
-    assert "Memory — where the model lives" in r.text  # the memory panel
+    assert ">About<" in r.text              # the about tab (renamed)
+    assert "<h2>Info</h2>" in r.text        # the info panel
     assert "/v1/images/generations" in r.text
 
 
