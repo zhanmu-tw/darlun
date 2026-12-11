@@ -225,9 +225,13 @@ class QiQwenImage21Pipeline:
         true_cfg_scale: float = 1.0,
         seed: int | None = None,
         output_type: Literal["pt", "pil"] = "pt",
+        progress_cb=None,
     ) -> torch.Tensor | list:
         """Text-to-image. ``output_type='pt'``: raw decoded tensor (B, 4, H, W)
         clamped [-1,1] (RGBA). ``'pil'``: list of RGBA PIL images.
+
+        ``progress_cb(phase, step, total)`` reports coarse progress: phase is
+        "encoding" | "denoising" | "decoding"; step/total is the denoise step.
         """
         vae_scale = self.vae.spatial_compression_ratio
         if height % (vae_scale * 2) != 0 or width % (vae_scale * 2) != 0:
@@ -240,6 +244,8 @@ class QiQwenImage21Pipeline:
         enc_dtype = next(self.text_encoder.parameters()).dtype
 
         # 1. prompt embeds
+        if progress_cb:
+            progress_cb("encoding", 0, 1)
         prompt_embeds, prompt_mask, image_pad_mask = self._encode_prompt(prompt, device, enc_dtype)
         do_true_cfg = true_cfg_scale > 1 and negative_prompt is not None
         neg_embeds = neg_mask = neg_image_pad = None
@@ -284,6 +290,8 @@ class QiQwenImage21Pipeline:
 
         # 5. denoise loop
         for i in range(num_inference_steps):
+            if progress_cb:
+                progress_cb("denoising", i, num_inference_steps)
             timestep = timesteps[i].expand(1).to(latents.dtype)
             noise_pred = self.transformer(
                 latents, prompt_embeds, timestep / 1000, img_shapes, img_mask, prompt_mask
@@ -300,6 +308,8 @@ class QiQwenImage21Pipeline:
 
         # 6. decode: unpack -> denorm (z * std + mean, MULTIPLICATION — unlike
         # 1.0's division-by-reciprocal) -> VAE
+        if progress_cb:
+            progress_cb("decoding", 1, 1)
         latents = self._unpack_latents(latents, height, width, vae_scale)
         latents = latents.to(next(self.vae.parameters()).dtype)
         z_dim = self.vae.z_dim

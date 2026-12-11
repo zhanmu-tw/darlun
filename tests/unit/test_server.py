@@ -30,9 +30,11 @@ class StubPipeline:
         self.calls = []
 
     def generate(self, prompt, *, height, width, num_inference_steps,
-                 true_cfg_scale, negative_prompt, seed, output_type):
+                 true_cfg_scale, negative_prompt, seed, output_type, progress_cb=None):
         self.calls.append(dict(prompt=prompt, height=height, width=width,
                                steps=num_inference_steps, seed=seed))
+        if progress_cb:
+            progress_cb("denoising", 0, num_inference_steps)
         img = Image.new("RGBA", (max(width, 8), max(height, 8)), (255, 0, 0, 255))
         return [img] if output_type == "pil" else img
 
@@ -166,3 +168,18 @@ def test_dashboard_stream_sse(client):
         # the state payload carries all three datasets the dashboard needs
         data = json.loads(first.split("data: ", 1)[1].split("\n")[0])
         assert {"health", "system", "jobs"} <= set(data)
+
+
+def test_job_reports_progress():
+    from fastapi.testclient import TestClient
+
+    app = create_app(StubPipeline(), "m", family="qwen_image21")
+    c = TestClient(app)
+    job_id = c.post("/v1/images/jobs", json={"prompt": "x", "steps": 7}).json()["job_id"]
+    for _ in range(100):
+        st = c.get(f"/v1/images/jobs/{job_id}").json()
+        if st["status"] == "succeeded":
+            break
+        time.sleep(0.02)
+    assert st["status"] == "succeeded"
+    assert st["progress"] == {"phase": "denoising", "step": 0, "total": 7}

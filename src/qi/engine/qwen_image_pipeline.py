@@ -150,6 +150,7 @@ class QiQwenImagePipeline:
         true_cfg_scale: float = 4.0,
         seed: int | None = None,
         output_type: Literal["pt", "pil"] = "pt",
+        progress_cb=None,
     ) -> torch.Tensor | list:
         """Text-to-image.
 
@@ -210,6 +211,8 @@ class QiQwenImagePipeline:
 
         # 4. denoise loop
         for i in range(num_inference_steps):
+            if progress_cb:
+                progress_cb("denoising", i, num_inference_steps)
             timestep = timesteps[i].expand(1).to(latents.dtype)
             noise_pred = self.transformer(
                 latents, prompt_embeds, prompt_mask, timestep / 1000, img_shapes

@@ -84,7 +84,7 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
             }
         return hw
 
-    def _generate(kind: str, params: dict) -> list[str]:
+    def _generate(kind: str, params: dict, progress_cb) -> list[str]:
         height, width = _parse_size(params.get("size"))
         seed = params.get("seed")
         results = []
@@ -99,6 +99,7 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
                     negative_prompt=params.get("negative_prompt"),
                     seed=gen_seed,
                     output_type="pil",
+                    progress_cb=progress_cb,
                 )
             else:  # legacy qwen_image family
                 images = pipeline.generate(
@@ -109,6 +110,7 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
                     negative_prompt=params.get("negative_prompt"),
                     seed=gen_seed,
                     output_type="pil",
+                    progress_cb=progress_cb,
                 )
             results.extend(_png_b64(images))
         return results
@@ -245,6 +247,9 @@ th{color:var(--dim);font-weight:500;font-size:.75rem;text-transform:uppercase}
 .thumb{width:56px;height:56px;object-fit:cover;border-radius:.3rem;background:#000}
 .status{display:inline-block;padding:.1rem .45rem;border-radius:.9rem;font-size:.72rem}
 .err{color:#ff9b9b;font-size:.72rem;margin-top:.2rem;word-break:break-word}
+.pbar{height:.3rem;background:#0a0d12;border-radius:.15rem;overflow:hidden;margin-top:.35rem;max-width:220px}
+.pbar>i{display:block;height:100%;background:var(--acc);transition:width .4s}
+.ptxt{font-size:.7rem;color:var(--dim);margin-top:.15rem}
 .status.succeeded{background:#12391f;color:#7ee2a0}.status.running{background:#12394d;color:#7ecfee}
 .status.failed{background:#3d1519;color:#ff9b9b}.status.queued{background:#262c36;color:#9aa6b2}
 form{display:flex;gap:.5rem;margin-bottom:1rem}form input{flex:1;background:#0a0d12;border:1px solid var(--line);color:var(--txt);padding:.5rem .7rem;border-radius:.35rem}
@@ -285,9 +290,12 @@ function renderJobs(jobs){
   el.innerHTML = '<table><tr><th></th><th>job</th><th>prompt</th><th>status</th><th>secs</th></tr>'+
     jobs.map(j=>{
       const img = (j.result_b64&&j.result_b64[0]) ? `<img class="thumb" src="data:image/png;base64,${j.result_b64[0]}">` : '<div class="thumb"></div>';
-      const secs = (j.started&&j.finished) ? (j.finished-j.started).toFixed(1) : '—';
+      const now = Date.now()/1000;
+      const live = (j.status==='running' && j.started) ? `${(now-j.started).toFixed(0)}s` : ((j.started&&j.finished) ? (j.finished-j.started).toFixed(1) : '—');
+      const prog = (j.progress && j.status==='running')
+        ? `<div class="pbar"><i style="width:${Math.min(100,100*(j.progress.step+1)/j.progress.total)}%"></i></div><div class="ptxt">${j.progress.phase} ${j.progress.step+1}/${j.progress.total}</div>` : '';
       const err = j.error ? `<div class="err">${j.error.replace(/</g,'&lt;')}</div>` : '';
-      return `<tr><td>${img}</td><td>${j.id}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${err}</td><td><span class="status ${j.status}">${j.status}</span></td><td>${secs}</td></tr>`;
+      return `<tr><td>${img}</td><td>${j.id}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${prog}${err}</td><td><span class="status ${j.status}">${j.status}</span></td><td>${live}</td></tr>`;
     }).join('')+'</table>';
 }
 document.getElementById('genform').onsubmit = async (e)=>{

@@ -279,17 +279,11 @@ class _GgufTransformer21Seeker:
 
     def get(self, key: str, device=None, dtype=None) -> torch.Tensor:
         kind, ckpt_key = self._remap[key]
-        tensor = self._inner.get(ckpt_key)
+        tensor = self._inner.get(ckpt_key, device=device, dtype=dtype)
         if kind == "gate":
             tensor = tensor.chunk(2, dim=0)[0]
         elif kind == "up":
             tensor = tensor.chunk(2, dim=0)[1]
-        if dtype is not None and tensor.dtype != dtype:
-            tensor = tensor.to(dtype)
-        if device is not None:
-            dev = torch.device(device)
-            if tensor.device != dev:
-                tensor = tensor.to(dev)
         return tensor
 
     def get_many(self, keys, device=None, dtype=None):

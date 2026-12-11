@@ -29,6 +29,7 @@ class Job:
     finished: float | None = None
     result_b64: list[str] = field(default_factory=list)  # PNG base64, one per image
     error: str | None = None
+    progress: dict | None = None  # {"phase": str, "step": int, "total": int}
 
     def to_dict(self, include_result: bool = True) -> dict:
         d = {
@@ -44,14 +45,17 @@ class Job:
             d["result_b64"] = self.result_b64
         if self.error:
             d["error"] = self.error
+        if self.progress:
+            d["progress"] = self.progress
         return d
 
 
 class JobManager:
     """Serialized single-worker job runner."""
 
-    def __init__(self, run_fn: Callable[[str, dict], list[str]]):
-        """run_fn(kind, params) -> list of PNG-base64 strings (blocking)."""
+    def __init__(self, run_fn):
+        """run_fn(kind, params, progress_cb) -> list of PNG-base64 strings
+        (blocking); progress_cb(phase, step, total) reports coarse progress."""
         self._run_fn = run_fn
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qi-gen")
         self._jobs: dict[str, Job] = {}
@@ -62,12 +66,17 @@ class JobManager:
         with self._lock:
             self._jobs[job.id] = job
 
+        def _progress(phase: str, step: int, total: int):
+            job.progress = {"phase": phase, "step": step, "total": total}
+
         def _work():
             job.status = "running"
             job.started = time.time()
+            logger.info("job %s started (%s): %r", job.id, kind, str(params.get("prompt", ""))[:60])
             try:
-                job.result_b64 = self._run_fn(kind, params)
+                job.result_b64 = self._run_fn(kind, params, _progress)
                 job.status = "succeeded"
+                logger.info("job %s succeeded in %.1fs", job.id, time.time() - job.started)
             except Exception as exc:  # surfaced via the job API AND the log
                 job.status = "failed"
                 job.error = f"{type(exc).__name__}: {exc}"

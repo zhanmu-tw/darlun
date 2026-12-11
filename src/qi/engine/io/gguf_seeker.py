@@ -113,6 +113,12 @@ class GgufSeeker:
             self._counters["bytes_read"] += packed.numel() * packed.element_size()
             if self.ram_budget_bytes > 0:
                 self._cache_put(key, packed)
+        # Dequantize on the target device: upload the small PACKED bytes and run
+        # the dequant there, rather than dequantizing fp32 on CPU and copying
+        # the much larger result over the bus (that pegged the CPU).
+        dev = torch.device(device) if device is not None else None
+        if dev is not None and dev.type == "cuda":
+            packed = packed.to(dev)
         tensor = dequantize_packed(packed, info.type, info.numel)
         # GGUF stores ne[0] fastest-varying: the logical PyTorch shape is the
         # reversed dims (matches what SafetensorsSeeker returns natively).
