@@ -540,6 +540,7 @@ pre.code{background:var(--darlun-code-bg);border:1px solid var(--darlun-line);bo
   <form class="darlun-card gen-form" id="genform">
     <span class="card-title">Generate</span>
     <textarea class="darlun-input" id="prompt" rows="2" placeholder="Describe the image…"></textarea>
+    <input class="darlun-input" id="negprompt" placeholder="negative prompt (optional — enables true CFG, ~2× slower)">
     <div class="gen-bar">
       <input class="darlun-input" id="size" placeholder="1024">
       <span class="spacer"></span>
@@ -709,6 +710,8 @@ document.getElementById('genform').onsubmit = async (e)=>{
   const body = {prompt: document.getElementById('prompt').value};
   const size = document.getElementById('size').value.trim();
   if(size) body.size = size;
+  const neg = document.getElementById('negprompt').value.trim();
+  if(neg) body.negative_prompt = neg;
   const r = await fetch('/v1/images/jobs',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   if(r.ok){
     document.getElementById('prompt').value='';
