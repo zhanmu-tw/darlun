@@ -292,6 +292,15 @@ th{color:var(--dim);font-weight:500;font-size:.75rem;text-transform:uppercase}
 .thumb{width:56px;height:56px;object-fit:cover;border-radius:.3rem;background:#000}
 .thumb:hover{outline:2px solid var(--acc)}
 .dl{display:inline-block;margin-left:.6rem;color:var(--acc);text-decoration:none;font-size:.75rem}
+.about{margin:0 1.5rem 1.5rem;grid-column:1/-1}
+.about h3{font-size:.78rem;color:var(--acc);margin:1rem 0 .4rem;text-transform:uppercase;letter-spacing:.05em}
+.about .cols{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem}
+.about p{font-size:.85rem;color:var(--txt);line-height:1.5}
+.about ul.ep{margin:.2rem 0;padding:0;list-style:none}
+.about ul.ep li{font-size:.83rem;margin:.3rem 0;color:var(--txt)}
+code{background:#0a0d12;border:1px solid var(--line);padding:.1rem .35rem;border-radius:.25rem;font-size:.8rem;color:#9ecbff}
+pre.code{background:#0a0d12;border:1px solid var(--line);border-radius:.4rem;padding:.7rem .8rem;overflow-x:auto;font-size:.78rem;line-height:1.45;color:#c8d4e0}
+@media(max-width:760px){.about .cols{grid-template-columns:1fr}}
 .status{display:inline-block;padding:.1rem .45rem;border-radius:.9rem;font-size:.72rem}
 .err{color:#ff9b9b;font-size:.72rem;margin-top:.2rem;word-break:break-word}
 .pbar{height:.3rem;background:#0a0d12;border-radius:.15rem;overflow:hidden;margin-top:.35rem;max-width:220px}
@@ -312,6 +321,54 @@ form button{background:var(--acc);border:0;color:#fff;padding:.5rem 1rem;border-
     <form id="genform"><input id="prompt" placeholder="prompt" value="a tiny orange cat on a windowsill">
       <input id="size" placeholder="1024" style="max-width:6rem"><button>Generate</button></form>
     <h2>Recent</h2><div id="jobs"><p style="color:var(--dim)">loading…</p></div></div>
+</div>
+<div class="panel about">
+  <h2>About / API</h2>
+  <div class="cols">
+    <div>
+      <h3>Engine</h3>
+      <p>QI Engine — self-hosted <b>Qwen-Image 2.1</b> on small GPUs. Weights stream through a
+      GPU → RAM → disk hierarchy (layer-streaming with a VRAM pin set, tiled VAE decode, GGUF
+      quantization), verified bit-exact against the diffusers reference. Model: <code>__MODEL__</code>
+      · family <code>__FAMILY__</code> · serving at <code>/v1/images</code>.</p>
+      <h3>Integrations</h3>
+      <p>OpenWebUI: Settings → Images &amp; Videos → OpenAI-compatible → base URL <code>http://HOST:8081</code>.
+      MCP / agents: point the image tool at <code>POST /v1/images/generations</code>.</p>
+    </div>
+    <div>
+      <h3>Endpoints</h3>
+      <ul class="ep">
+        <li><code>POST /v1/images/generations</code> — OpenAI-compatible (sync)</li>
+        <li><code>POST /v1/images/jobs</code> — async, returns <code>{"job_id"}</code></li>
+        <li><code>GET /v1/images/jobs/{id}</code> — status + result</li>
+        <li><code>GET /v1/images/jobs/{id}/download</code> — PNG file</li>
+        <li><code>GET /v1/models</code> · <code>/health</code> · <code>/v1/system</code></li>
+      </ul>
+    </div>
+  </div>
+  <h3>Try it</h3>
+  <pre class="code"># synchronous, OpenAI-compatible
+curl -X POST http://HOST:8081/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt": "a tiny orange cat on a windowsill", "size": "1024x1024", "seed": 42, "steps": 40}'
+
+# async: submit, poll, download
+curl -X POST http://HOST:8081/v1/images/jobs \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt": "a tiny orange cat on a windowsill", "seed": 42}'
+curl http://HOST:8081/v1/images/jobs/JOB_ID          # -> status + result_b64
+curl http://HOST:8081/v1/images/jobs/JOB_ID/download -o cat.png</pre>
+  <h3>Parameters</h3>
+  <table>
+    <tr><th>param</th><th>type</th><th>default</th><th>notes</th></tr>
+    <tr><td><code>prompt</code></td><td>string</td><td>—</td><td>text description</td></tr>
+    <tr><td><code>size</code></td><td>string</td><td>"1024"</td><td>"WxH" or a square side</td></tr>
+    <tr><td><code>n</code></td><td>int</td><td>1</td><td>images per prompt</td></tr>
+    <tr><td><code>seed</code></td><td>int</td><td>random</td><td>reproducible output</td></tr>
+    <tr><td><code>steps</code></td><td>int</td><td>40</td><td>denoise steps (fewer = faster)</td></tr>
+    <tr><td><code>negative_prompt</code></td><td>string</td><td>—</td><td>what to avoid</td></tr>
+    <tr><td><code>cfg_scale</code></td><td>float</td><td>1.0</td><td>classifier-free guidance</td></tr>
+  </table>
 </div>
 <script>
 function renderHeader(h){

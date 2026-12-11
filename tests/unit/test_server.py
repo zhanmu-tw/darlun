@@ -101,6 +101,8 @@ def test_dashboard_renders(client):
     assert "text/html" in r.headers["content-type"]  # rendered, not raw JSON text
     assert "stub-model" in r.text          # header model label
     assert "Generate" in r.text             # the submit form
+    assert "About / API" in r.text          # the about/docs section
+    assert "/v1/images/generations" in r.text
 
 
 def test_root_redirects_to_dashboard(client):
