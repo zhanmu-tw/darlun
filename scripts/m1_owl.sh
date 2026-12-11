@@ -34,7 +34,7 @@ step_setup() {
     if [ ! -x "$VENV/bin/python" ]; then
         python3 -m venv "$VENV"
     fi
-    "$VENV/bin/pip" install --upgrade pip quiet
+    "$VENV/bin/pip" install --upgrade pip --quiet
 
     log "setup: torch (CUDA) — this is the big download"
     if ! "$VENV/bin/python" -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
