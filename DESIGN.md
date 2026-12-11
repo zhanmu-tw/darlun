@@ -373,7 +373,7 @@ Consequences for the implementation:
   and the MCP client config JSON for Path B.
 - Path A is the zero-friction default; Path B is the powerful-but-fragile one.
 
-### 6.5 Setup script (`setup.sh` + `setup.py`) — Strata patterns
+### 6.5 Setup script (`setup.sh` + `qi_setup.py`) — Strata patterns
 
 ```
 ./setup.sh                # first run: guided; later runs: straight to server
@@ -423,7 +423,10 @@ qi-engine/
 ├── DESIGN.md               # this document
 ├── LICENSE                 # MIT (proposed)
 ├── setup.sh                # entry point (Strata pattern)
-├── setup.py                # guided flow implementation
+├── qi_setup.py             # guided flow implementation
+│                           # NOTE: NOT named setup.py — setuptools executes a root
+│                           # setup.py during build hooks (hit during M0: the stub's
+│                           # exit(1) broke `pip install -e .`)
 ├── Dockerfile
 ├── docker-compose.yml
 ├── catalog/
