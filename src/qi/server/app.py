@@ -85,34 +85,37 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
         return hw
 
     def _generate(kind: str, params: dict, progress_cb) -> list[str]:
+        import torch as _torch
+
         height, width = _parse_size(params.get("size"))
         seed = params.get("seed")
         results = []
-        for i in range(params.get("n", 1)):
-            gen_seed = None if seed is None else seed + i
-            if family == "qwen_image21":
-                images = pipeline.generate(
-                    params["prompt"],
-                    height=height, width=width,
-                    num_inference_steps=params.get("steps") or default_steps,
-                    true_cfg_scale=params.get("cfg_scale") or default_cfg,
-                    negative_prompt=params.get("negative_prompt"),
-                    seed=gen_seed,
-                    output_type="pil",
-                    progress_cb=progress_cb,
-                )
-            else:  # legacy qwen_image family
-                images = pipeline.generate(
-                    params["prompt"],
-                    height=height, width=width,
-                    num_inference_steps=params.get("steps") or default_steps,
-                    true_cfg_scale=params.get("cfg_scale", 4.0),
-                    negative_prompt=params.get("negative_prompt"),
-                    seed=gen_seed,
-                    output_type="pil",
-                    progress_cb=progress_cb,
-                )
-            results.extend(_png_b64(images))
+        with _torch.no_grad():  # inference: never build an autograd graph
+            for i in range(params.get("n", 1)):
+                gen_seed = None if seed is None else seed + i
+                if family == "qwen_image21":
+                    images = pipeline.generate(
+                        params["prompt"],
+                        height=height, width=width,
+                        num_inference_steps=params.get("steps") or default_steps,
+                        true_cfg_scale=params.get("cfg_scale") or default_cfg,
+                        negative_prompt=params.get("negative_prompt"),
+                        seed=gen_seed,
+                        output_type="pil",
+                        progress_cb=progress_cb,
+                    )
+                else:  # legacy qwen_image family
+                    images = pipeline.generate(
+                        params["prompt"],
+                        height=height, width=width,
+                        num_inference_steps=params.get("steps") or default_steps,
+                        true_cfg_scale=params.get("cfg_scale", 4.0),
+                        negative_prompt=params.get("negative_prompt"),
+                        seed=gen_seed,
+                        output_type="pil",
+                        progress_cb=progress_cb,
+                    )
+                results.extend(_png_b64(images))
         return results
 
     manager = JobManager(_generate)

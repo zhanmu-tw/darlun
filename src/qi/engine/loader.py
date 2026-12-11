@@ -404,4 +404,9 @@ def load_vae21(
         sd.update(load_file(str(st_file), device="cpu"))
     model.load_state_dict(sd, strict=True)
     model.enable_tiling()  # bounds decoder activation memory on large images
-    return model.to(device=device, dtype=dtype).eval()
+    model = model.to(device=device, dtype=dtype).eval()
+    # inference-only: without this the VAE's params (requires_grad=True by
+    # default, unlike the streamed transformer/TE) make autograd retain every
+    # intermediate activation during decode — a multi-GB leak per tile.
+    model.requires_grad_(False)
+    return model

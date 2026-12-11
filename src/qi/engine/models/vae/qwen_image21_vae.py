@@ -673,19 +673,13 @@ class Decoder3d(nn.Module):
         self.conv_out = CausalConv3d(out_dim, out_channels, 3, padding=1)
 
     def forward(self, x: torch.Tensor, first_chunk: bool = False) -> torch.Tensor:
-        def _vram(tag):
-            if torch.cuda.is_available():
-                logger.info("decoder %s: x=%s vram=%.2f GB", tag, tuple(x.shape),
-                            torch.cuda.memory_allocated() / 1e9)
-
-        _vram("entry")
+        if torch.cuda.is_available():
+            logger.info("decoder tile: x=%s vram=%.2f GB", tuple(x.shape),
+                        torch.cuda.memory_allocated() / 1e9)
         x = self.conv_in(x)
-        _vram("conv_in")
         x = self.mid_block(x)
-        _vram("mid_block")
-        for idx, up_block in enumerate(self.up_blocks):
+        for up_block in self.up_blocks:
             x = up_block(x, first_chunk=first_chunk)
-            _vram(f"up_block{idx}")
         x = self.norm_out(x)
         x = self.nonlinearity(x)
         x = self.conv_out(x)
