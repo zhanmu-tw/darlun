@@ -294,6 +294,9 @@ class _GgufTransformer21Seeker:
     def cache_stats(self):
         return self._inner.cache_stats()
 
+    def warm(self):
+        self._inner.warm()
+
     def close(self):
         self._inner.close()
 
@@ -349,6 +352,10 @@ def load_transformer21(
     )
     streamer.model.eval()
     streamer.model._streamer = streamer  # lets the pipeline offload/onload resident tensors
+    # pre-load the packed transformer weights into the RAM cache so the first
+    # denoise step starts warm (disk is read once, at startup)
+    if ram_budget_bytes > 0:
+        seeker.warm()
     return streamer.model
 
 

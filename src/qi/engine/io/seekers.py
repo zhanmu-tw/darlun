@@ -134,6 +134,10 @@ class SafetensorsSeeker:
     ) -> dict[str, torch.Tensor]:
         return {k: self.get(k, device=device, dtype=dtype) for k in keys}
 
+    def warm(self) -> None:
+        """No-op: safetensors weights are memory-mapped, so the OS page cache
+        handles warming naturally (and the model is read once at load anyway)."""
+
     def _cache_put(self, key: str, tensor: torch.Tensor) -> None:
         self._cache[key] = tensor
         self._cache_bytes += tensor.numel() * tensor.element_size()
@@ -190,6 +194,10 @@ class RemappedSeeker:
 
     def cache_stats(self):
         return self._inner.cache_stats()
+
+    def warm(self):
+        if hasattr(self._inner, "warm"):
+            self._inner.warm()
 
     def close(self):
         self._inner.close()

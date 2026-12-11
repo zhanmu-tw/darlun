@@ -134,3 +134,20 @@ def test_dequant_on_demand_cache_holds_packed(tmp_path):
     assert cached.numel() == 8 * 34
     assert seeker.cache_stats()["bytes"] == 8 * 34
     seeker.close()
+
+
+def test_warm_preloads_packed_into_cache(tmp_path):
+    import numpy as np
+
+    sd = {f"w{i}": np.random.randn(64).astype(np.float32) for i in range(5)}
+    for i in range(5):
+        _write_gguf(tmp_path / f"m-{i}.gguf", {f"w{i}": sd[f"w{i}"]})
+    seeker = GgufSeeker(sorted(tmp_path.glob("*.gguf")), ram_budget_bytes=1 << 20)
+
+    assert seeker.cache_stats()["bytes"] == 0
+    seeker.warm()
+    stats = seeker.cache_stats()
+    assert stats["bytes"] > 0           # packed bytes now cached
+    assert stats["entries"] == 5        # all tensors pre-loaded
+    # and the counters were NOT touched (startup pre-load, not generation reads)
+    assert stats["misses"] == 0 and stats["bytes_read"] == 0
