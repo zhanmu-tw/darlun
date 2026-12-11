@@ -172,7 +172,8 @@ def test_offload_onload_pinned_roundtrip(tmp_path):
     streamer.offload_pinned()
     streamer.onload_pinned()
     g = torch.Generator().manual_seed(7)
+    inputs = _inputs(g)
     with torch.no_grad():
-        ref_out = ref(*_inputs(g))
-        our_out = streamer.model(*_inputs(g))
+        ref_out = ref(*inputs)
+        our_out = streamer.model(*inputs)
     assert_bit_exact({"out": ref_out}, {"out": our_out}, context="offload/onload bit-exact")
