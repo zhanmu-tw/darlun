@@ -67,13 +67,28 @@ class _RMSNorm(nn.Module):
         return rms_norm(x, self.weight, self.eps)
 
 
-def apply_rope(x: torch.Tensor, freqs_cis: torch.Tensor) -> torch.Tensor:
-    """diffusers apply_rotary_emb_qwen(use_real=False): float32 complex rotation.
+def apply_rope(x: torch.Tensor, freqs) -> torch.Tensor:
+    """Qwen rotary embedding, two numerically-equivalent forms:
 
-    x: (B, S, H, D); freqs_cis: (S, D/2) complex64.
+    - complex (diffusers ``use_real=False``; the bit-exact default): ``freqs``
+      is (S, D/2) complex64.
+    - real (torch.compile-friendly): ``freqs`` is a ``(cos, sin)`` tuple — the
+      same rotation in real arithmetic, because torch.compile/inductor cannot
+      codegen complex operators and a complex op in every block's attention
+      breaks the captured graph.
+
+    x: (B, S, H, D). Both paths compute in float32 and cast back to x.dtype.
     """
-    x_rotated = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))
-    freqs_cis = freqs_cis.unsqueeze(1)  # (S, D/2) -> (S, 1, D/2)
+    xf = x.float().reshape(*x.shape[:-1], -1, 2)
+    if isinstance(freqs, tuple):
+        cos, sin = freqs
+        cos = cos.unsqueeze(1)  # (S, 1, D/2)
+        sin = sin.unsqueeze(1)
+        x0, x1 = xf[..., 0], xf[..., 1]
+        out = torch.stack([x0 * cos - x1 * sin, x0 * sin + x1 * cos], dim=-1).flatten(3)
+        return out.type_as(x)
+    freqs_cis = freqs.unsqueeze(1)  # (S, D/2) -> (S, 1, D/2)
+    x_rotated = torch.view_as_complex(xf)
     x_out = torch.view_as_real(x_rotated * freqs_cis).flatten(3)
     return x_out.type_as(x)
 
@@ -382,10 +397,11 @@ class QwenImage21Rope(nn.Module):
     Tables are plain CPU tensors (meta-construction safe), never streamed.
     """
 
-    def __init__(self, theta: int, axes_dim: list[int]):
+    def __init__(self, theta: int, axes_dim: list[int], use_real: bool = False):
         super().__init__()
         self.theta = theta
         self.axes_dim = list(axes_dim)
+        self.use_real = use_real
         # explicit cpu: tables must survive meta-device construction
         pos_index = torch.arange(8192, device="cpu")
         neg_index = torch.arange(1024, device="cpu").flip(0) * -1 - 1
@@ -435,7 +451,12 @@ class QwenImage21Rope(nn.Module):
         height_index[image_pad_mask] = torch.tensor(image_height_index, dtype=torch.long, device=device)
         width_index[image_pad_mask] = torch.tensor(image_width_index, dtype=torch.long, device=device)
 
-        return torch.cat([freqs[0][frame_index], freqs[1][height_index], freqs[2][width_index]], dim=-1)
+        rope = torch.cat([freqs[0][frame_index], freqs[1][height_index], freqs[2][width_index]], dim=-1)
+        if self.use_real:
+            # the complex freqs are polar(1, theta) = cos + i*sin, so .real/.imag
+            # ARE the cos/sin tables — same values, just in a compile-friendly form
+            return rope.real, rope.imag
+        return rope
 
 
 def build_token_metadata(
@@ -486,6 +507,7 @@ class QwenImage21Transformer(nn.Module):
         axes_dims_rope: tuple[int, int, int] = (16, 56, 56),
         eps: float = 1e-6,
         causal_condition: bool = True,
+        rope_real: bool = False,
     ):
         super().__init__()
         self.patch_size = patch_size
@@ -494,7 +516,7 @@ class QwenImage21Transformer(nn.Module):
         self.inner_dim = num_attention_heads * attention_head_dim
         self.causal_condition = causal_condition
 
-        self.pos_embed = QwenImage21Rope(theta=10000, axes_dim=list(axes_dims_rope))
+        self.pos_embed = QwenImage21Rope(theta=10000, axes_dim=list(axes_dims_rope), use_real=rope_real)
         self.time_text_embed = TimestepProjEmbeddings(embedding_dim=self.inner_dim)
         self.txt_in = TextProjection(context_in_dim, self.inner_dim, eps=eps)
         self.img_in = nn.Linear(in_channels * patch_size * patch_size, self.inner_dim, bias=False)
@@ -519,8 +541,12 @@ class QwenImage21Transformer(nn.Module):
         self.proj_out = nn.Linear(self.inner_dim, patch_size * patch_size * self.out_channels, bias=False)
 
     @classmethod
-    def from_config_dict(cls, config: dict) -> "QwenImage21Transformer":
-        """Build from the HF transformer config.json dict (identity keymap)."""
+    def from_config_dict(cls, config: dict, rope_real: bool = False) -> "QwenImage21Transformer":
+        """Build from the HF transformer config.json dict (identity keymap).
+
+        ``rope_real`` is a Darlun extension (not in the checkpoint config): the
+        real-arithmetic rotary form that torch.compile can trace.
+        """
         return cls(
             patch_size=config.get("patch_size", 1),
             in_channels=config.get("in_channels", 64),
@@ -533,6 +559,7 @@ class QwenImage21Transformer(nn.Module):
             axes_dims_rope=tuple(config.get("axes_dims_rope", (16, 56, 56))),
             eps=config.get("eps", 1e-6),
             causal_condition=config.get("causal_condition", True),
+            rope_real=rope_real,
         )
 
     def forward(

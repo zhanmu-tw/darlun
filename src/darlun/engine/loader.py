@@ -336,6 +336,7 @@ def load_transformer21(
     vram_budget_bytes: int = 0,
     stream: bool = True,
     keymap: dict[str, str] | None = None,
+    rope_real: bool = False,
 ) -> nn.Module:
     """QwenImage21Transformer from a diffusers-format or GGUF directory.
 
@@ -343,6 +344,9 @@ def load_transformer21(
     checkpoints; None = identity (diffusers safetensors) or, for GGUF, the
     built-in unsloth keymap (``model.diffusion_model.`` prefix + fused
     ``img_mlp.gate_up.weight`` split).
+
+    ``rope_real``: Darlun extension — the real-arithmetic rotary form that
+    torch.compile can trace (ULP-level vs the complex default).
     """
     from darlun.engine.models.qwen_image21.transformer import QwenImage21Transformer
 
@@ -352,11 +356,11 @@ def load_transformer21(
     remap = {our: ck for ck, our in keymap.items()} if keymap else None
 
     if not stream:
-        model = _construct(QwenImage21Transformer, config, meta=False)
+        model = _construct(QwenImage21Transformer, config, meta=False, rope_real=rope_real)
         seeker = _transformer21_seeker(directory, ram_budget_bytes, remap)
         return _load_resident(model, seeker).to(device=device, dtype=dtype).eval()
 
-    model = _construct(QwenImage21Transformer, config, meta=True)
+    model = _construct(QwenImage21Transformer, config, meta=True, rope_real=rope_real)
     seeker = _transformer21_seeker(directory, ram_budget_bytes, remap)
     streamer = NaiveBlockStreamer(
         model, seeker, stream_prefixes=("transformer_blocks.",), device=device, dtype=dtype,

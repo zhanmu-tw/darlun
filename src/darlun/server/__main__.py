@@ -139,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile-steps", type=int, default=None, help="benchmark denoise steps (default: model default)")
     parser.add_argument("--profile-out", type=Path, default=None, help="write benchmark JSON to this path")
     parser.add_argument("--compile", action="store_true", help="torch.compile the VAE decode (opt-in, ULP-level approximation, faster)")
+    parser.add_argument("--compile-transformer", action="store_true", help="torch.compile the transformer too (real-arithmetic RoPE; experimental)")
     parser.add_argument("--log-level", default="info")
     args = parser.parse_args(argv)
 
@@ -167,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
             vram_budget_gb=args.vram_budget_gb, ram_budget_gb=args.ram_budget_gb,
             stream=not args.no_stream,
             compile=args.compile,
+            compile_transformer=args.compile_transformer,
         )
     else:
         from darlun.engine.qwen_image_pipeline import DarlunQwenImagePipeline
@@ -189,7 +191,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.profile:
         result = _benchmark(pipeline, gpu=args.gpu, size=args.profile_size,
                             steps=args.profile_steps, cfg_scale=args.cfg_scale,
-                            negative_prompt=args.negative_prompt, warmup=args.compile)
+                            negative_prompt=args.negative_prompt,
+                            warmup=args.compile or args.compile_transformer)
         _print_benchmark(result)
         if args.profile_out:
             args.profile_out.write_text(json.dumps(result, indent=2))
