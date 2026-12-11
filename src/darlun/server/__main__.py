@@ -138,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile-size", type=int, default=1024, help="benchmark image size (px)")
     parser.add_argument("--profile-steps", type=int, default=None, help="benchmark denoise steps (default: model default)")
     parser.add_argument("--profile-out", type=Path, default=None, help="write benchmark JSON to this path")
-    parser.add_argument("--compile", action="store_true", help="torch.compile the VAE decode + transformer (opt-in, ULP-level approximation, faster)")
+    parser.add_argument("--compile", action="store_true", help="torch.compile the VAE decode (opt-in, ULP-level approximation, faster)")
     parser.add_argument("--log-level", default="info")
     args = parser.parse_args(argv)
 

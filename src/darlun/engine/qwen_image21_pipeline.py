@@ -78,22 +78,14 @@ class DarlunQwenImage21Pipeline:
         self._img_token_id = processor.tokenizer.encode("<|image_pad|>")[0]
 
         # opt-in torch.compile (ULP-level approximation — never the bit-exact
-        # default). The VAE decode is always safe (fully resident, fixed shape);
-        # the transformer compiles only when every block is pinned (streaming
-        # hooks would break a captured graph) and is invalidated by the
-        # decode-time pin-set offload.
+        # default). Only the VAE decode is compiled: it is fully resident and
+        # fixed-shape, so it compiles cleanly. The transformer is left eager —
+        # its RoPE (complex ops) and scalar metadata force graph breaks that
+        # erase the benefit, and compiling it adds enough RAM pressure to swap
+        # out the warmed text encoder.
         self._compiled_decode = None
-        self._compiled_transformer = None
         if compile:
             self._compiled_decode = self._compile_vae_decode()
-            streamer = getattr(self.transformer, "_streamer", None)
-            if streamer is not None and streamer.fully_pinned:
-                self._compiled_transformer = self._compile_transformer()
-            elif streamer is not None:
-                logger.warning(
-                    "--compile: transformer is streamed (not fully pinned); "
-                    "compiling the VAE decode only"
-                )
 
     def _full_res_decode(self, z: torch.Tensor) -> torch.Tensor:
         """Full-res VAE decode (post_quant_conv -> decoder -> clamp) — the hot
@@ -109,25 +101,6 @@ class DarlunQwenImage21Pipeline:
         except Exception as exc:  # pragma: no cover - environment-dependent
             logger.warning("torch.compile on the VAE decode failed (%s); using eager decode", exc)
             return None
-
-    def _compile_transformer(self):
-        try:
-            return torch.compile(self.transformer)
-        except Exception as exc:  # pragma: no cover - environment-dependent
-            logger.warning("torch.compile on the transformer failed (%s); using eager", exc)
-            return None
-
-    def _transformer_forward(self, latents, embeds, timestep, img_shapes, img_mask, mask):
-        """Run the (possibly torch.compile'd) transformer. torch.compile is
-        lazy, so a first-call failure (no compiler/triton) drops the compiled
-        graph and falls back to eager."""
-        if self._compiled_transformer is not None:
-            try:
-                return self._compiled_transformer(latents, embeds, timestep, img_shapes, img_mask, mask)
-            except Exception as exc:
-                logger.warning("compiled transformer failed (%s); falling back to eager", exc)
-                self._compiled_transformer = None
-        return self.transformer(latents, embeds, timestep, img_shapes, img_mask, mask)
 
     @classmethod
     def from_pretrained(
@@ -246,11 +219,6 @@ class DarlunQwenImage21Pipeline:
         """Move the transformer's pin set (blocks kept resident across denoise
         steps) to CPU so a full-res VAE decode has room. The seeker's warm RAM
         cache makes re-pinning cheap."""
-        # a torch.compile'd transformer captures the pinned tensors by identity;
-        # moving them to CPU (and back as fresh tensors) invalidates that graph,
-        # so drop it and fall back to eager for later generations
-        if self._compiled_transformer is not None:
-            self._compiled_transformer = None
         streamer = getattr(self.transformer, "_streamer", None)
         if streamer is not None:
             streamer.offload_pinned()
@@ -488,12 +456,12 @@ class DarlunQwenImage21Pipeline:
             if progress_cb:
                 progress_cb("denoising", i, num_inference_steps)
             timestep = timesteps[i].expand(1).to(latents.dtype)
-            noise_pred = self._transformer_forward(
+            noise_pred = self.transformer(
                 latents, prompt_embeds, timestep / 1000, img_shapes, img_mask, prompt_mask
             )
             noise_pred = noise_pred[:, -latents.shape[1]:]
             if do_true_cfg:
-                neg_pred = self._transformer_forward(
+                neg_pred = self.transformer(
                     latents, neg_embeds, timestep / 1000, img_shapes, neg_img_mask, neg_mask
                 )
                 neg_pred = neg_pred[:, -latents.shape[1]:]
