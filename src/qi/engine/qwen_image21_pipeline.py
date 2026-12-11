@@ -156,7 +156,7 @@ class QiQwenImage21Pipeline:
         from PIL import Image
 
         images = (image * 0.5 + 0.5).clamp(0, 1)
-        images = images.permute(0, 2, 3, 1).cpu().numpy()
+        images = images.permute(0, 2, 3, 1).float().cpu().numpy()
         images = (images * 255).round().astype("uint8")
         return [Image.fromarray(img) for img in images]
 
