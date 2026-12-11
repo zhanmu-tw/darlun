@@ -47,8 +47,9 @@ echo "qi setup: installing dependencies (torch index: $TORCH_INDEX)"
 
 # torch + torchvision from the chosen index if missing, or if torch is present
 # but wrong for the index (e.g. a stale CPU build while the index is CUDA) —
-# presence isn't enough; it has to match the intended backend.
-"$VENV/bin/python" - "$TORCH_INDEX" <<'EOF'
+# presence isn't enough; it has to match the intended backend. The check runs
+# INSIDE `if` so its non-zero exit isn't fatal under `set -e`.
+if "$VENV/bin/python" - "$TORCH_INDEX" <<'EOF'
 import sys
 from importlib.util import find_spec
 index = sys.argv[1]
@@ -58,7 +59,9 @@ if have and "cpu" not in index:
     have = torch.cuda.is_available()
 sys.exit(0 if have else 1)
 EOF
-if [ $? -ne 0 ]; then
+then
+    :  # torch is present and matches the index
+else
     "$VENV/bin/python" -m pip install --quiet torch torchvision --index-url "$TORCH_INDEX"
 fi
 
