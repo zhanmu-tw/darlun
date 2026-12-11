@@ -48,7 +48,8 @@ def _system_info():
 
 
 def _benchmark(pipeline, *, gpu: int, size: int, steps: int | None,
-               cfg_scale: float | None, negative_prompt: str | None) -> dict:
+               cfg_scale: float | None, negative_prompt: str | None,
+               warmup: bool = False) -> dict:
     """Run one generation and report phase timings + GPU co-tenant status.
 
     This is Phase 0 of the perf plan: an honest "where does the time go" split
@@ -75,6 +76,14 @@ def _benchmark(pipeline, *, gpu: int, size: int, steps: int | None,
     if negative_prompt is not None:
         kwargs["negative_prompt"] = negative_prompt
 
+    if warmup:
+        # torch.compile is lazy: the first call compiles. Warm up so the timed
+        # run measures steady-state (compiled) throughput, not compile time.
+        logger.info("--compile: running a warm-up generation to compile the graphs")
+        pipeline.generate(**kwargs)
+
+    timer = PhaseTimer()  # fresh timer for the timed run
+    kwargs["progress_cb"] = timer
     t0 = time.perf_counter()
     pipeline.generate(**kwargs)
     wall = time.perf_counter() - t0
@@ -180,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.profile:
         result = _benchmark(pipeline, gpu=args.gpu, size=args.profile_size,
                             steps=args.profile_steps, cfg_scale=args.cfg_scale,
-                            negative_prompt=args.negative_prompt)
+                            negative_prompt=args.negative_prompt, warmup=args.compile)
         _print_benchmark(result)
         if args.profile_out:
             args.profile_out.write_text(json.dumps(result, indent=2))
