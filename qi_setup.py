@@ -102,27 +102,37 @@ def cmd_setup(args, catalog) -> int:
             options.append(f"{m['display']} — {m.get('summary', '')} · {len(qs)} quants ({rng})")
         model = ready[_pick("Model", options, 0)]
 
-    # quant selection (fit-based recommendation, ladder shown with fit status)
+    # quant selection — the ladder IS the chooser; the recommendation is the
+    # default index. Enter = recommended, or type an index to pick a quant.
     quants = model.get("quants", [])
     if args.quant:
         quant = next((q for q in quants if q["file"] == args.quant), None)
         if quant is None:
             print(f"unknown quant {args.quant} for {model['id']}", file=sys.stderr)
             return 1
-        reason = f"selected via --quant (fit: RAM {quant['gb']:.1f} GB vs {ram_free:.1f} free)"
     else:
         quant, reason = recommend_quant(model, gpu_free, ram_free)
         if quant is None:
             print(f"no quant available for {model['id']}", file=sys.stderr)
             return 1
         if not args.yes:
+            rows = quant_fit_report(model, gpu_free, ram_free, recommended=quant)
             print(f"\n── Quantization — {model['display']} (GPU {gpu_free:.1f} GB free · RAM {ram_free:.1f} GB free) ──")
-            for row in quant_fit_report(model, gpu_free, ram_free, recommended=quant):
+            for i, row in enumerate(rows):
                 marker = "→" if row["recommended"] else " "
-                print(f"  {marker} {row['file']:<42} {row['gb']:>5.1f} GB   {row['reason']}")
-            print(f"  Recommended: {quant['file']} ({quant['gb']:.1f} GB) — {reason}")
-            if _ask("Accept?", "y").lower() not in ("y", "yes", ""):
-                quant = quants[_pick("Quantization", [f"{q['file']} ({q['gb']:.1f} GB)" for q in quants], 0)]
+                print(f"  {i}: {marker} {row['file']:<42} {row['gb']:>5.1f} GB  {row['reason']}")
+            if not any(r["fits"] for r in rows):
+                print(f"  note: nothing fits with {HEADROOM:.0%} headroom — the smallest streams from disk (slower)")
+            rec_idx = next(i for i, r in enumerate(rows) if r["recommended"])
+            choice = _ask(f"Choose a quant [Enter = {quant['file']}]", str(rec_idx))
+            try:
+                idx = int(choice)
+                if 0 <= idx < len(quants):
+                    quant = quants[idx]
+                else:
+                    print(f"  invalid index {idx}, using recommended {quant['file']}", file=sys.stderr)
+            except ValueError:
+                pass  # Enter (or non-numeric) -> keep the recommendation
 
     # download
     target = Path(__file__).resolve().parent / "models" / model["id"]
