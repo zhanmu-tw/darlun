@@ -133,6 +133,12 @@ class QiQwenImage21Pipeline:
             sample_sigmas=sample_sigmas,
             device=device,
         )
+        # free the text encoder's ~1.2 GB embed table at idle (it is only needed
+        # during prompt encoding; _encode_prompt re-loads it on demand) and
+        # release the allocator segments the load churn left reserved
+        pipe._offload_text_encoder()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
         return pipe
 
     # -- latents packing (diffusers _pack_latents / _unpack_latents, verbatim) --

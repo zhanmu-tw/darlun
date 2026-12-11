@@ -39,9 +39,10 @@ logger = logging.getLogger("qi.engine")
 META = torch.device("meta")
 
 # VRAM left un-pinned for activations, CUDA context, and other resident models
-# (VAE / text encoder). Conservative by design: pinning too few blocks only
-# costs a little streaming; pinning too many causes OOM.
-_PIN_HEADROOM_BYTES = 2_500_000_000  # 2.5 GB
+# (VAE ~0.7 GB, text encoder ~1.2 GB, context ~0.5 GB, activations ~1 GB).
+# Conservative by design: pinning too few blocks only costs a little streaming;
+# pinning too many causes OOM.
+_PIN_HEADROOM_BYTES = 3_500_000_000  # 3.5 GB
 
 
 def _dtype_bytes(dtype: torch.dtype) -> int:
