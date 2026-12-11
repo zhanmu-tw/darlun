@@ -251,9 +251,13 @@ def quant_fit_report(model: dict, gpu_free_gb: float, ram_free_gb: float,
 # VRAM the transformer pins fully when free_vram >= quant_gb + PIN_SLACK_GB
 # (activations + attention ctx beyond the weights). Below that it streams.
 PIN_SLACK_GB = 2.0
-# free RAM needed to keep the text encoder resident (its size + slack). Below
-# this, encode streams from disk instead of ~3s from RAM.
-TE_RESIDENT_SLACK_GB = 2.0
+# free RAM needed to keep the text encoder resident (its size + slack). The
+# slack mirrors the seeker's co-tenant warm margin (_WARM_MARGIN_BYTES ≈ 6 GiB):
+# the runtime only warms the TE when budget fits available-minus-margin, so a
+# 17.5 GB TE needs ~24 GB free to actually stay resident. Below that, encode
+# re-streams from disk each prompt. Using a small slack here would let the setup
+# promise a 3s encode the box can't deliver.
+TE_RESIDENT_SLACK_GB = 6.5
 
 
 def detect_nvme(path: Path | None = None) -> bool | None:
