@@ -96,8 +96,12 @@ class MockProcessor:
         chat = f"<|im_start|>system\n{content}<|im_end|>\n"
         return [_char_ids(chat)]
 
-    def __call__(self, text, padding=True, padding_side="left", return_tensors="pt"):
-        rows = [_char_ids(t) for t in text]
+    def __call__(self, images=None, text=None, padding=True, padding_side="left", return_tensors="pt"):
+        # mirrors Qwen3VLProcessor: `images` is the FIRST positional param, so
+        # a pipeline passing text positionally would be a bug (text lands in
+        # `images`); text must be passed as `text=...`
+        assert images is None, "text was passed positionally into `images`"
+        rows = [_char_ids(t) for t in (text or [])]
         width = max(len(r) for r in rows)
         padded, masks = [], []
         for r in rows:

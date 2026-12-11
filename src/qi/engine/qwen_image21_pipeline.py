@@ -167,8 +167,11 @@ class QiQwenImage21Pipeline:
         # Qwen has no bos token: an empty string leaves the encoder nothing to read
         p = " " if not prompt else prompt
         txt = [PROMPT_TEMPLATE_T2I.format(p)]
+        # NOTE: `text=` is a KEYWORD — Qwen3VLProcessor.__call__ has `images`
+        # as its first positional, so passing the list positionally would make
+        # the processor treat the prompt string as an image.
         model_inputs = self.processor(
-            txt, padding=True, padding_side="left", return_tensors="pt"
+            text=txt, padding=True, padding_side="left", return_tensors="pt"
         ).to(device)
 
         # pre-final-norm hidden states (our TE's default output convention)
