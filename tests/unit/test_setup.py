@@ -103,3 +103,20 @@ def test_detect_hardware_parses_gpus(monkeypatch):
     assert hw.processes[0]["name"] == "python"
     assert abs(hw.processes[0]["mem_gb"] - 19148 / 1024.0) < 0.1
     assert hw.best_gpu().index == 0  # 4892 > 4798
+
+
+def test_save_run_script(tmp_path):
+    from qi.setup import save_run_script
+
+    script = save_run_script(
+        tmp_path, "qwen-image-2.1", "Qwen-Image 2.1",
+        ["/opt/qiengine/.venv/bin/python", "-m", "qi.server",
+         "--model-dir", "/opt/qiengine/models/qwen-image-2.1", "--port", "8081"],
+    )
+    assert script.name == "run-qwen-image-2.1.sh"
+    assert script.exists()
+    content = script.read_text()
+    assert "exec /opt/qiengine/.venv/bin/python -m qi.server" in content
+    assert "--model-dir /opt/qiengine/models/qwen-image-2.1" in content
+    assert content.startswith("#!/bin/sh")
+    assert script.stat().st_mode & 0o111  # executable bit set

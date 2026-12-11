@@ -25,6 +25,7 @@ from qi.setup import (
     load_catalog,
     quant_fit_report,
     recommend_quant,
+    save_run_script,
 )
 
 
@@ -199,6 +200,9 @@ def cmd_setup(args, catalog) -> int:
     else:
         ram_budget = max(2.0, ram_free * HEADROOM)
     cmd += ["--vram-budget-gb", f"{vram_budget:.2f}", "--ram-budget-gb", f"{ram_budget:.2f}"]
+    # persist the launch command so re-launching is just ./run-<model>.sh
+    run_script = save_run_script(Path(__file__).resolve().parent, model["id"], model["display"], cmd)
+    print(f"  saved launch script: ./{run_script.name}")
     print(f"── Launch ── {' '.join(cmd)}")
     if not args.yes and _ask("Launch now?", "y").lower() not in ("y", "yes", ""):
         print(f"launch manually: {' '.join(cmd)}")
@@ -216,6 +220,7 @@ def cmd_setup(args, catalog) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="qi_setup", description="QI Engine guided setup")
     p.add_argument("--check", action="store_true", help="hardware + catalog report only")
+    p.add_argument("--setup", action="store_true", help="force re-run of the interactive setup")
     p.add_argument("--yes", action="store_true", help="accept recommendations, skip prompts")
     p.add_argument("--model", help="catalog model id (default: recommended)")
     p.add_argument("--quant", help="quantization file (default: recommended)")
