@@ -627,6 +627,42 @@ class QwenImage21Transformer(nn.Module):
         prefix_len = int((~target_token_mask).sum())
         block_segments = prefix_segments(image_ids, prefix_len)
 
+        joint_hidden_states = self._blocks(
+            joint_hidden_states, modulation, rotary_emb, modulation_mask, block_segments, joint_key_valid
+        )
+
+        joint_hidden_states = self.norm_out(joint_hidden_states, temb, modulation_mask)
+        return self.proj_out(joint_hidden_states)
+
+    def _blocks(self, joint_hidden_states, modulation, rotary_emb, modulation_mask, block_segments, joint_key_valid):
+        """Dispatch the block stack through the compiled graph when present,
+        falling back to eager if the lazy first-call compile fails (torch.compile
+        only materializes on first call, so a break surfaces here, not at setup)."""
+        compiled = getattr(self, "_compiled_blocks", None)
+        if compiled is not None:
+            try:
+                return compiled(joint_hidden_states, modulation, rotary_emb, modulation_mask, block_segments, joint_key_valid)
+            except Exception as exc:  # pragma: no cover - environment-dependent
+                logger.warning("compiled transformer blocks failed (%s); using eager", exc)
+                self._compiled_blocks = None
+        return self._run_blocks(joint_hidden_states, modulation, rotary_emb, modulation_mask, block_segments, joint_key_valid)
+
+    def _run_blocks(
+        self,
+        joint_hidden_states: torch.Tensor,
+        modulation: torch.Tensor,
+        rotary_emb,
+        modulation_mask: torch.Tensor | None,
+        block_segments: list[tuple[int, int, bool]],
+        joint_key_valid: torch.Tensor | None,
+    ) -> torch.Tensor:
+        """The 32-block transformer stack — the only compile-heavy, repeated
+        code in the forward. All the graph-break-prone setup (pos_embed's and
+        prefix_segments' ``.tolist()``, the ``int((~mask).sum())``) happens
+        once in the caller, so this loop is pure tensor math plus one static
+        Python ``segments`` list and torch.compile traces it without breaks.
+        ``_compiled_blocks`` (set by the pipeline under --compile-transformer)
+        swaps in the compiled version."""
         for block in self.transformer_blocks:
             joint_hidden_states = block(
                 hidden_states=joint_hidden_states,
@@ -636,6 +672,4 @@ class QwenImage21Transformer(nn.Module):
                 segments=block_segments,
                 key_valid=joint_key_valid,
             )
-
-        joint_hidden_states = self.norm_out(joint_hidden_states, temb, modulation_mask)
-        return self.proj_out(joint_hidden_states)
+        return joint_hidden_states

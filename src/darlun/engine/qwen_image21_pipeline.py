@@ -84,17 +84,20 @@ class DarlunQwenImage21Pipeline:
         # captured graph); it requires the real-arithmetic RoPE (rope_real),
         # which is set at load time by from_pretrained.
         self._compiled_decode = None
-        self._compiled_transformer = None
+        self._compiled_blocks = None
         if compile:
             self._compiled_decode = self._compile_vae_decode()
         if compile_transformer:
             streamer = getattr(self.transformer, "_streamer", None)
-            if streamer is not None and streamer.fully_pinned:
-                self._compiled_transformer = self._compile_transformer()
-            elif streamer is not None:
+            if streamer is not None and not streamer.fully_pinned:
                 logger.warning(
                     "--compile-transformer: transformer is streamed (not fully pinned); skipping"
                 )
+            else:
+                # compile ONLY the repeated block stack — the forward's metadata
+                # setup (.tolist()/int-item) stays eager so there are no breaks.
+                self.transformer._compiled_blocks = torch.compile(self.transformer._run_blocks)
+                self._compiled_blocks = self.transformer._compiled_blocks
 
     def _full_res_decode(self, z: torch.Tensor) -> torch.Tensor:
         """Full-res VAE decode (post_quant_conv -> decoder -> clamp) — the hot
@@ -111,28 +114,6 @@ class DarlunQwenImage21Pipeline:
             logger.warning("torch.compile on the VAE decode failed (%s); using eager decode", exc)
             return None
 
-    def _compile_transformer(self):
-        try:
-            # the RoPE is now real-arithmetic (no complex graph break); allow
-            # scalar outputs (int((~mask).sum())) to be captured too
-            torch._dynamo.config.capture_scalar_outputs = True
-            return torch.compile(self.transformer)
-        except Exception as exc:  # pragma: no cover - environment-dependent
-            logger.warning("torch.compile on the transformer failed (%s); using eager", exc)
-            return None
-
-    def _transformer_forward(self, latents, embeds, timestep, img_shapes, img_mask, mask):
-        """Run the (possibly torch.compile'd) transformer. torch.compile is
-        lazy, so a first-call failure drops the compiled graph and falls back
-        to eager."""
-        if self._compiled_transformer is not None:
-            try:
-                return self._compiled_transformer(latents, embeds, timestep, img_shapes, img_mask, mask)
-            except Exception as exc:
-                logger.warning("compiled transformer failed (%s); falling back to eager", exc)
-                self._compiled_transformer = None
-        return self.transformer(latents, embeds, timestep, img_shapes, img_mask, mask)
-
     @classmethod
     def from_pretrained(
         cls,
@@ -145,6 +126,7 @@ class DarlunQwenImage21Pipeline:
         stream: bool = True,
         compile: bool = False,
         compile_transformer: bool = False,
+        te_quant: str = "bf16",
         processor=None,
     ) -> "DarlunQwenImage21Pipeline":
         """Assemble from a Qwen-Image-2.1 diffusers-format model directory.
@@ -170,6 +152,7 @@ class DarlunQwenImage21Pipeline:
         text_encoder = loader.load_text_encoder21(
             model_dir / "text_encoder",
             device=device, dtype=dtype, ram_budget_bytes=ram_budget_bytes, stream=stream,
+            te_quant=te_quant,
         )
         vae = loader.load_vae21(model_dir / "vae", device=device, dtype=dtype)
 
@@ -253,11 +236,12 @@ class DarlunQwenImage21Pipeline:
         """Move the transformer's pin set (blocks kept resident across denoise
         steps) to CPU so a full-res VAE decode has room. The seeker's warm RAM
         cache makes re-pinning cheap."""
-        # a torch.compile'd transformer captures the pinned tensors by identity;
+        # a torch.compile'd block stack captures the pinned tensors by identity;
         # moving them to CPU (and back as fresh tensors) invalidates that graph,
         # so drop it and fall back to eager for later generations
-        if self._compiled_transformer is not None:
-            self._compiled_transformer = None
+        if self._compiled_blocks is not None:
+            self._compiled_blocks = None
+            self.transformer._compiled_blocks = None
         streamer = getattr(self.transformer, "_streamer", None)
         if streamer is not None:
             streamer.offload_pinned()
@@ -495,12 +479,12 @@ class DarlunQwenImage21Pipeline:
             if progress_cb:
                 progress_cb("denoising", i, num_inference_steps)
             timestep = timesteps[i].expand(1).to(latents.dtype)
-            noise_pred = self._transformer_forward(
+            noise_pred = self.transformer(
                 latents, prompt_embeds, timestep / 1000, img_shapes, img_mask, prompt_mask
             )
             noise_pred = noise_pred[:, -latents.shape[1]:]
             if do_true_cfg:
-                neg_pred = self._transformer_forward(
+                neg_pred = self.transformer(
                     latents, neg_embeds, timestep / 1000, img_shapes, neg_img_mask, neg_mask
                 )
                 neg_pred = neg_pred[:, -latents.shape[1]:]

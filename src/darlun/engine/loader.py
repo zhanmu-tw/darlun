@@ -215,10 +215,15 @@ def load_tokenizer(directory: str | Path):
 # ---------------------------------------------------------------------------
 
 
-def _make_seeker(directory: Path, ram_budget_bytes: int, remap: dict[str, str] | None = None):
-    """GGUF when *.gguf files are present, else safetensors; optional remap."""
+def _make_seeker(directory: Path, ram_budget_bytes: int, remap: dict[str, str] | None = None, prefer: str = "auto"):
+    """Weight seeker for a directory. ``prefer``: ``auto`` (GGUF if present else
+    safetensors), ``safetensors`` (force the lossless path even if a quantized
+    GGUF sits alongside — the bit-exact default), or ``gguf`` (require one)."""
     gguf_files = sorted(directory.glob("*.gguf"))
-    if gguf_files:
+    use_gguf = bool(gguf_files) if prefer == "auto" else prefer == "gguf"
+    if prefer == "gguf" and not gguf_files:
+        raise FileNotFoundError(f"prefer=gguf but no *.gguf files in {directory}")
+    if use_gguf:
         from darlun.engine.io.gguf_seeker import GgufSeeker
 
         seeker = GgufSeeker(gguf_files, ram_budget_bytes=ram_budget_bytes)
@@ -387,23 +392,30 @@ def load_text_encoder21(
     dtype: torch.dtype = torch.bfloat16,
     ram_budget_bytes: int = 0,
     stream: bool = True,
+    te_quant: str = "bf16",
 ) -> nn.Module:
     """Qwen3VLTextEncoder from a transformers-format directory (checkpoint keys
-    carry the ``model.language_model.`` prefix; visual/lm_head are skipped)."""
+    carry the ``model.language_model.`` prefix; visual/lm_head are skipped).
+
+    ``te_quant``: ``bf16`` (default, bit-exact safetensors) or ``q8`` — the
+    opt-in Q8_0 GGUF (see ``darlun.tools.quantize_te``), which halves the bytes
+    streamed off NVMe with no extra RAM. ``q8`` requires a ``*.gguf`` to exist.
+    """
     from darlun.engine.models.text_encoder.qwen3vl import Qwen3VLTextEncoder
 
     directory = Path(directory)
     config = _load_config(directory)
     text_config = config.get("text_config", config)
+    prefer = "gguf" if te_quant == "q8" else "safetensors"
 
     if not stream:
         model = _construct(Qwen3VLTextEncoder, text_config, meta=False)
-        seeker = _make_seeker(directory, ram_budget_bytes)
+        seeker = _make_seeker(directory, ram_budget_bytes, prefer=prefer)
         remap = _text_encoder_remap(seeker.keys(), [k for k, _ in model.named_parameters()])
         return _load_resident(model, RemappedSeeker(seeker, remap)).to(device=device, dtype=dtype).eval()
 
     model = _construct(Qwen3VLTextEncoder, text_config, meta=True)
-    seeker = _make_seeker(directory, ram_budget_bytes)
+    seeker = _make_seeker(directory, ram_budget_bytes, prefer=prefer)
     remap = _text_encoder_remap(seeker.keys(), [k for k, _ in model.named_parameters()])
     remapped = RemappedSeeker(seeker, remap)
     streamer = NaiveBlockStreamer(
