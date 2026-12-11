@@ -421,17 +421,6 @@ textarea.qi-input{height:auto;min-height:48px;padding:10px 14px;resize:vertical;
 .lb.show{display:flex}
 .lb img{max-width:92vw;max-height:86vh;border-radius:var(--qi-r-md);box-shadow:var(--qi-sh-pop)}
 .lbmeta{display:flex;gap:16px;align-items:center}
-/* sequential progress dots */
-.seq{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
-.ph{font-size:11px;font-weight:700;padding:2px 8px;border-radius:var(--qi-r-pill);background:var(--qi-surface-2);color:var(--qi-ink-muted);text-transform:uppercase;letter-spacing:.04em;transition:all var(--qi-dur)}
-.ph.done{background:var(--qi-accent-tint);color:var(--qi-accent-text)}
-.ph.active{background:var(--qi-info-tint);color:var(--qi-info-text);animation:pulse 1.1s ease-in-out infinite}
-.dots{display:inline-flex;gap:2px;align-items:center}
-.dot{width:5px;height:5px;border-radius:50%;background:var(--qi-surface-2);transition:background .2s}
-.dot.done{background:var(--qi-accent)}
-.dot.current{background:var(--qi-accent);animation:pulse .7s ease-in-out infinite}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
-.ptxt{font-size:var(--qi-fs-xs);color:var(--qi-ink-muted)}
 /* status badges */
 .status{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:var(--qi-r-pill);font-size:var(--qi-fs-xs);font-weight:700;background:var(--qi-surface-2);color:var(--qi-ink-muted);border:1px solid var(--qi-line)}
 .status::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
@@ -640,29 +629,6 @@ function renderSystem(s){
     $('cpu-sub').textContent = `${s.cpu_cores} cores · ${s.cpu_threads} threads`;
   }
 }
-const denoiseTotals = new Map();
-function seqHTML(j){
-  const p = j.progress;
-  if(!p) return '';
-  if(p.phase === 'denoising') denoiseTotals.set(j.id, p.total);
-  const total = denoiseTotals.get(j.id) || 0;
-  const encodeDone = p.phase !== 'encoding', encodeActive = p.phase === 'encoding';
-  const decodeDone = p.phase === 'decoding', decodeActive = p.phase === 'decoding';
-  let dots = '';
-  if(total > 0){
-    const step = p.phase === 'denoising' ? p.step : (p.phase === 'decoding' ? total : -1);
-    for(let i=0;i<total;i++){
-      const cls = i < step ? ' done' : (i === step ? ' current' : '');
-      dots += `<span class="dot${cls}"></span>`;
-    }
-  }
-  const txt = p.phase==='denoising' ? `${p.step+1}/${total}` : p.phase;
-  return `<div class="seq">`+
-    `<span class="ph${encodeDone?' done':encodeActive?' active':''}">encode</span>`+
-    (dots?`<span class="dots">${dots}</span>`:'')+
-    `<span class="ph${decodeDone?' done':decodeActive?' active':''}">decode</span>`+
-    `<span class="ptxt">${txt}</span></div>`;
-}
 function renderJobs(jobs){
   const el=$('jobs');
   if(!jobs.length){ el.innerHTML='<p class="muted">none yet</p>'; return; }
@@ -672,10 +638,9 @@ function renderJobs(jobs){
       const img = (j.result_b64&&j.result_b64[0]) ? `<img class="thumb" src="data:image/png;base64,${j.result_b64[0]}" onclick="openLightbox(this.src,'${dlHref}')" title="click to enlarge">` : '<div class="thumb"></div>';
       const now = Date.now()/1000;
       const live = (j.status==='running' && j.started) ? `${(now-j.started).toFixed(0)}s` : ((j.started&&j.finished) ? (j.finished-j.started).toFixed(1) : '—');
-      const prog = (j.status==='running') ? seqHTML(j) : '';
       const err = j.error ? `<div class="err">${j.error.replace(/</g,'&lt;')}</div>` : '';
       const dl = (j.result_b64&&j.result_b64[0]) ? `<a class="dl" href="${dlHref}">↓ download</a>` : '';
-      return `<tr><td>${img}</td><td class="muted">${j.id.slice(0,8)}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${prog}${err}${dl}</td><td>${live}</td></tr>`;
+      return `<tr><td>${img}</td><td class="muted">${j.id.slice(0,8)}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${err}${dl}</td><td>${live}</td></tr>`;
     }).join('')+'</table>';
 }
 function renderMemory(e){
