@@ -327,8 +327,13 @@ header h1{font-size:1.05rem;margin:0;font-weight:600}header small{color:var(--di
 table{width:100%;border-collapse:collapse;font-size:.85rem}
 th,td{text-align:left;padding:.45rem .5rem;border-bottom:1px solid var(--line)}
 th{color:var(--dim);font-weight:500;font-size:.75rem;text-transform:uppercase}
-.thumb{width:56px;height:56px;object-fit:cover;border-radius:.3rem;background:#000}
+.thumb{width:56px;height:56px;object-fit:cover;border-radius:.3rem;background:#000;cursor:zoom-in}
 .thumb:hover{outline:2px solid var(--acc)}
+.lb{position:fixed;inset:0;background:rgba(5,8,12,.88);display:none;align-items:center;justify-content:center;z-index:20;cursor:zoom-out;flex-direction:column;gap:1rem}
+.lb.show{display:flex}
+.lb img{max-width:92vw;max-height:86vh;border-radius:.5rem;box-shadow:0 10px 50px rgba(0,0,0,.7)}
+.lb .lbmeta{display:flex;gap:1rem;align-items:center}
+.lb .lbdl{background:var(--acc);color:#fff;text-decoration:none;padding:.5rem 1rem;border-radius:.4rem;font-size:.85rem;font-weight:600}
 .dl{display:inline-block;margin-left:.6rem;color:var(--acc);text-decoration:none;font-size:.75rem}
 .about{margin:0 1.5rem 1.5rem;grid-column:1/-1}
 .about h3{font-size:.78rem;color:var(--acc);margin:1rem 0 .4rem;text-transform:uppercase;letter-spacing:.05em}
@@ -439,6 +444,12 @@ curl http://HOST:8081/v1/images/jobs/JOB_ID/download -o cat.png</pre>
   </table>
 </div>
 </div>
+<div class="lb" id="lightbox" onclick="closeLightbox()">
+  <img id="lightbox-img" alt="">
+  <div class="lbmeta">
+    <a class="lbdl" id="lightbox-dl" href="#">↓ download</a>
+  </div>
+</div>
 <script>
 function renderHeader(h){
   document.getElementById('model').textContent = h.model+' · '+h.family;
@@ -485,7 +496,8 @@ function renderJobs(jobs){
   if(!jobs.length){ el.innerHTML='<p style="color:var(--dim)">none yet</p>'; return; }
   el.innerHTML = '<table><tr><th></th><th>job</th><th>prompt</th><th>status</th><th>secs</th></tr>'+
     jobs.map(j=>{
-      const img = (j.result_b64&&j.result_b64[0]) ? `<a href="/v1/images/jobs/${j.id}/download" title="download"><img class="thumb" src="data:image/png;base64,${j.result_b64[0]}"></a>` : '<div class="thumb"></div>';
+      const dlHref = `/v1/images/jobs/${j.id}/download`;
+      const img = (j.result_b64&&j.result_b64[0]) ? `<img class="thumb" src="data:image/png;base64,${j.result_b64[0]}" onclick="openLightbox(this.src, '${dlHref}')" title="click to enlarge">` : '<div class="thumb"></div>';
       const now = Date.now()/1000;
       const live = (j.status==='running' && j.started) ? `${(now-j.started).toFixed(0)}s` : ((j.started&&j.finished) ? (j.finished-j.started).toFixed(1) : '—');
       const prog = (j.status==='running') ? seqHTML(j) : '';
@@ -510,6 +522,15 @@ function showTab(name){
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active', t.dataset.tab===name));
   document.querySelectorAll('.tabcontent').forEach(c=>c.classList.toggle('active', c.id==='tab-'+name));
 }
+function openLightbox(src, dl){
+  document.getElementById('lightbox-img').src = src;
+  document.getElementById('lightbox-dl').href = dl;
+  document.getElementById('lightbox').classList.add('show');
+}
+function closeLightbox(){
+  document.getElementById('lightbox').classList.remove('show');
+}
+document.addEventListener('keydown', e=>{ if(e.key==='Escape') closeLightbox(); });
 document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click', ()=>showTab(t.dataset.tab)));
 document.getElementById('genform').onsubmit = async (e)=>{
   e.preventDefault();
