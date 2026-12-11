@@ -412,7 +412,11 @@ def load_vae21(
     for st_file in sorted(directory.glob("*.safetensors")):
         sd.update(load_file(str(st_file), device="cpu"))
     model.load_state_dict(sd, strict=True)
-    model.enable_tiling()  # bounds decoder activation memory on large images
+    # Tiling is left disabled: it was a workaround for a decode OOM whose real
+    # cause was an autograd leak (fixed), and its 256px/192px linear-blend
+    # stitching leaves visible seams. The server caps size at 1024px, which
+    # decodes full-res within budget; tiled_decode remains available if a
+    # caller re-enables it for large images.
     model = model.to(device=device, dtype=dtype).eval()
     # inference-only: without this the VAE's params (requires_grad=True by
     # default, unlike the streamed transformer/TE) make autograd retain every

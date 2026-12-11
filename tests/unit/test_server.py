@@ -78,6 +78,17 @@ def test_sync_generation_openai_shape(client):
     assert stub.calls[0]["seed"] == 7
 
 
+def test_size_cap_rejects_over_1024(client):
+    c, _ = client
+    for size in ("2048x2048", "1024x1536", "1536", "4096"):
+        r = c.post("/v1/images/generations", json={"prompt": "big", "size": size})
+        assert r.status_code == 400, size
+        assert "1024" in r.json()["detail"]
+    # the boundary itself is fine
+    ok = c.post("/v1/images/generations", json={"prompt": "ok", "size": "1024x1024"})
+    assert ok.status_code == 200
+
+
 def test_async_jobs_flow(client):
     c, _ = client
     r = c.post("/v1/images/jobs", json={"prompt": "a dog", "size": "8x8"})

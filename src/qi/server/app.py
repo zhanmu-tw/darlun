@@ -47,6 +47,22 @@ def _parse_size(size: str | None, default: int = 1024) -> tuple[int, int]:
     return d, d
 
 
+# max output dimension: the VAE decodes full-res (no tiling) and the decoder's
+# activation memory scales with resolution squared, so we cap at 1024px — the
+# standard size for a ≤8 GB card. Larger requests are rejected up front.
+MAX_DIMENSION = 1024
+
+
+def _validate_size(size: str | None) -> None:
+    """Reject sizes larger than MAX_DIMENSION with a clear message."""
+    h, w = _parse_size(size)
+    if h > MAX_DIMENSION or w > MAX_DIMENSION:
+        raise ValueError(
+            f"size {w}x{h} exceeds the {MAX_DIMENSION}px limit "
+            f"(max {MAX_DIMENSION}x{MAX_DIMENSION}); the VAE decodes full-res"
+        )
+
+
 class GenRequest(BaseModel):
     """OpenAI-compatible generation request body (module-level so FastAPI
     resolves it as a body param, not a query param)."""
@@ -252,6 +268,10 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
 
     @app.post("/v1/images/generations")
     def images_generations(req: GenRequest):
+        try:
+            _validate_size(req.size)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         job = manager.wait_sync("generation", req.model_dump(exclude_none=True), timeout=1800)
         if job.status != "succeeded":
             raise HTTPException(status_code=500, detail=job.error or job.status)
@@ -263,6 +283,10 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
 
     @app.post("/v1/images/jobs", status_code=202)
     def submit_job(req: GenRequest):
+        try:
+            _validate_size(req.size)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         job = manager.submit("generation", req.model_dump(exclude_none=True))
         return {"job_id": job.id, "status": job.status}
 
@@ -563,7 +587,7 @@ curl http://HOST:8081/v1/images/jobs/JOB_ID/download -o cat.png</pre>
     <table class="qi-table">
       <tr><th>param</th><th>type</th><th>default</th><th>notes</th></tr>
       <tr><td><code>prompt</code></td><td>string</td><td>—</td><td>text description</td></tr>
-      <tr><td><code>size</code></td><td>string</td><td>"1024"</td><td>"WxH" or a square side</td></tr>
+      <tr><td><code>size</code></td><td>string</td><td>"1024"</td><td>"WxH" or a square side; max 1024</td></tr>
       <tr><td><code>n</code></td><td>int</td><td>1</td><td>images per prompt</td></tr>
       <tr><td><code>seed</code></td><td>int</td><td>random</td><td>reproducible output</td></tr>
       <tr><td><code>steps</code></td><td>int</td><td>40</td><td>denoise steps (fewer = faster)</td></tr>
@@ -678,7 +702,11 @@ document.getElementById('genform').onsubmit = async (e)=>{
     document.getElementById('prompt').value='';
     // show the new job immediately instead of waiting for the next SSE tick
     fetch('/v1/images/jobs?limit=20').then(x=>x.json()).then(j=>renderJobs(j.jobs||[]));
-  } else alert('submit failed: '+r.status);
+  } else {
+    let msg = 'submit failed: '+r.status;
+    try { const e = await r.json(); if(e.detail) msg = e.detail; } catch(_){}
+    alert(msg);
+  }
 };
 // one SSE connection instead of polling /health + /v1/system + /v1/images/jobs
 const es = new EventSource('/dashboard/stream');
