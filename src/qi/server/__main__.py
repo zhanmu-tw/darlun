@@ -32,6 +32,12 @@ def _detect_family(model_dir: Path) -> str:
 _DTYPE_MAP = {"bfloat16": "bfloat16", "float16": "float16", "float32": "float32"}
 
 
+def _system_info():
+    from qi.setup import detect_hardware
+
+    return detect_hardware()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="qi-server", description="QI Engine image generation server")
     parser.add_argument("--model-dir", required=True, type=Path)
@@ -81,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     app = create_app(pipeline, model_name=args.model_dir.name, family=family,
+                     system_info=_system_info,
                      **({"default_steps": args.steps} if args.steps else {}))
 
     import uvicorn
