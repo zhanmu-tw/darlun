@@ -45,9 +45,20 @@ fi
 echo "qi setup: installing dependencies (torch index: $TORCH_INDEX)"
 "$VENV/bin/python" -m pip install --quiet --upgrade pip
 
-# torch + torchvision from the chosen index first (they must version-match;
-# pre-installing means the metadata install below leaves them alone)
-if ! "$VENV/bin/python" -c "import torch, torchvision" 2>/dev/null; then
+# torch + torchvision from the chosen index if missing, or if torch is present
+# but wrong for the index (e.g. a stale CPU build while the index is CUDA) —
+# presence isn't enough; it has to match the intended backend.
+"$VENV/bin/python" - "$TORCH_INDEX" <<'EOF'
+import sys
+from importlib.util import find_spec
+index = sys.argv[1]
+have = find_spec("torch") is not None and find_spec("torchvision") is not None
+if have and "cpu" not in index:
+    import torch
+    have = torch.cuda.is_available()
+sys.exit(0 if have else 1)
+EOF
+if [ $? -ne 0 ]; then
     "$VENV/bin/python" -m pip install --quiet torch torchvision --index-url "$TORCH_INDEX"
 fi
 
