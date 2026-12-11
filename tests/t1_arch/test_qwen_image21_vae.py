@@ -26,8 +26,8 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("diffusers", reason="oracle dependency (dev extra)")
 
-from qi.engine.models.vae.qwen_image21_vae import QwenImage21VAE  # noqa: E402
-from qi.harness.compare import assert_bit_exact  # noqa: E402
+from darlun.engine.models.vae.qwen_image21_vae import QwenImage21VAE  # noqa: E402
+from darlun.harness.compare import assert_bit_exact  # noqa: E402
 
 # 4x spatial compression (2 downsample levels) -> 32x32 image maps to 8x8 latents.
 # in/out channels are 4 (RGBA) — the real 2.1 config's convention.
@@ -303,7 +303,7 @@ def test_real_config_meta_keymap_and_shapes():
 def test_tiled_decode_matches_full_decode():
     """Tiled decode (overlapping tiles + blending) approximates the single-pass
     decode — it bounds activation memory without materially changing output."""
-    from qi.engine.models.vae.qwen_image21_vae import QwenImage21VAE
+    from darlun.engine.models.vae.qwen_image21_vae import QwenImage21VAE
 
     vae = QwenImage21VAE(**TINY).eval()
     g = torch.Generator().manual_seed(1)

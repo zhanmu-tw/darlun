@@ -23,8 +23,8 @@ import pytest
 torch = pytest.importorskip("torch")
 gguf = pytest.importorskip("gguf")
 
-from qi.engine.loader import load_transformer21  # noqa: E402
-from qi.engine.models.qwen_image21.transformer import QwenImage21Transformer  # noqa: E402
+from darlun.engine.loader import load_transformer21  # noqa: E402
+from darlun.engine.models.qwen_image21.transformer import QwenImage21Transformer  # noqa: E402
 
 TINY = dict(
     patch_size=1, in_channels=16, out_channels=16, num_layers=2,
@@ -32,7 +32,7 @@ TINY = dict(
     mlp_ratio=2, axes_dims_rope=(2, 4, 4), eps=1e-6, causal_condition=True,
 )
 
-GGUF_DIR = Path(os.environ.get("QI_GGUF_DIR", Path(__file__).resolve().parents[2] / "models" / "gguf"))
+GGUF_DIR = Path(os.environ.get("DARLUN_GGUF_DIR", Path(__file__).resolve().parents[2] / "models" / "gguf"))
 Q4_K_PATH = GGUF_DIR / "qwen-image-2.1-Q4_K_M.gguf"
 
 
@@ -120,8 +120,8 @@ def test_real_gguf_keymap_coverage():
     """Against the real Q4_K_M GGUF: keymap covers every model param, shapes match."""
     if not Q4_K_PATH.exists():
         pytest.skip(f"real GGUF not found at {Q4_K_PATH}")
-    from qi.engine.io.gguf_seeker import GgufSeeker
-    from qi.engine.loader import _GgufTransformer21Seeker
+    from darlun.engine.io.gguf_seeker import GgufSeeker
+    from darlun.engine.loader import _GgufTransformer21Seeker
 
     config = dict(
         patch_size=1, in_channels=64, out_channels=64, num_layers=32,

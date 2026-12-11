@@ -1,0 +1,425 @@
+"""Model loading: diffusers-format directories -> our modules (DESIGN.md §4, M1).
+
+Layout (official Qwen/Qwen-Image repo, verified diffusers format):
+
+    model_dir/
+    ├── transformer/    config.json + diffusion_pytorch_model*.safetensors (+ index)
+    ├── text_encoder/   config.json + model*.safetensors (+ index)   [transformers format]
+    ├── vae/            config.json + diffusion_pytorch_model.safetensors
+    └── tokenizer/      tokenizer.json + tokenizer_config.json (AutoTokenizer)
+
+Keymaps:
+- transformer: identity (T1-proven)
+- vae: identity (T1-proven)
+- text_encoder: checkpoint keys carry a ``model.`` (or ``model.language_model.``)
+  prefix plus ``visual.*`` / ``lm_head.*`` entries we skip; prefix style is
+  detected from the actual keys, and full coverage of our module's parameters
+  is validated at load time.
+
+M1: streaming = meta-construct + NaiveBlockStreamer (naive, synchronous).
+``stream=False`` loads fully resident (big-GPU path / testing).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+import torch
+import torch.nn as nn
+from safetensors.torch import load_file
+
+from darlun.engine.io.seekers import RemappedSeeker, SafetensorsSeeker
+from darlun.engine.models.qwen_image.transformer import QwenImageTransformer
+from darlun.engine.models.text_encoder.qwen25_vl import Qwen2_5VLTextEncoder
+from darlun.engine.models.vae.qwen_image_vae import QwenImageVAE
+from darlun.engine.runtime.streamer import NaiveBlockStreamer
+
+logger = logging.getLogger("darlun.engine")
+
+_META = torch.device("meta")
+_SKIP_PREFIXES = ("visual.", "model.visual.", "lm_head.", "model.lm_head.")
+
+
+def _load_config(directory: Path) -> dict:
+    with open(directory / "config.json") as fh:
+        return json.load(fh)
+
+
+def _construct(cls, config: dict, *, meta: bool, **kwargs) -> nn.Module:
+    """Instantiate from a config dict, optionally on the meta device.
+
+    Meta is ONLY for the streaming path: load_state_dict onto meta params is a
+    silent no-op, so the resident path must construct with real (CPU) storage.
+    """
+    factory = cls.from_config_dict if hasattr(cls, "from_config_dict") else None
+    if meta:
+        with torch.device(_META):
+            return factory(config, **kwargs) if factory else cls(**config, **kwargs)
+    return factory(config, **kwargs) if factory else cls(**config, **kwargs)
+
+
+# ---------------------------------------------------------------------------
+# transformer
+# ---------------------------------------------------------------------------
+
+
+def load_transformer(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.float32,
+    ram_budget_bytes: int = 0,
+    stream: bool = True,
+) -> nn.Module:
+    directory = Path(directory)
+    config = _load_config(directory)
+
+    if not stream:
+        model = _construct(QwenImageTransformer, config, meta=False)
+        sd = {}
+        for st_file in sorted(directory.glob("*.safetensors")):
+            sd.update(load_file(str(st_file), device="cpu"))
+        model.load_state_dict(sd, strict=True)
+        return model.to(device=device, dtype=dtype).eval()
+
+    model = _construct(QwenImageTransformer, config, meta=True)
+
+    seeker = SafetensorsSeeker(directory, ram_budget_bytes=ram_budget_bytes)
+    streamer = NaiveBlockStreamer(
+        model, seeker, stream_prefixes=("transformer_blocks.",), device=device, dtype=dtype
+    )
+    streamer.model.eval()
+    # the streamer (and its seeker) stay alive via the forward hooks it
+    # registered on the model's blocks
+    streamer.model._streamer = streamer  # lets the pipeline offload/onload resident tensors
+    return streamer.model
+
+
+# ---------------------------------------------------------------------------
+# text encoder
+# ---------------------------------------------------------------------------
+
+
+def _text_encoder_remap(checkpoint_keys: list[str], model_keys: list[str]) -> dict[str, str]:
+    """our_key -> checkpoint_key, with prefix-style detection.
+
+    Handles the transformers Qwen2.5-VL layouts:
+      A) "model.language_model.layers...", "model.visual...", "lm_head..."
+      B) "model.layers...", "model.embed_tokens...", "visual...", "lm_head..."
+      C) already our naming (identity)
+    """
+    if any(k.startswith("model.language_model.") for k in checkpoint_keys):
+        prefix = "model.language_model."
+    elif any(k.startswith("model.") for k in checkpoint_keys):
+        prefix = "model."
+    else:
+        prefix = ""
+
+    remap: dict[str, str] = {}
+    for k in checkpoint_keys:
+        if k.startswith(_SKIP_PREFIXES):
+            continue
+        if prefix and k.startswith(prefix):
+            our_key = k[len(prefix) :]
+            remap[our_key] = k
+        elif not prefix:
+            remap[k] = k
+
+    missing = [k for k in model_keys if k not in remap]
+    if missing:
+        raise KeyError(
+            f"text encoder checkpoint does not cover {len(missing)} model keys "
+            f"(first: {missing[:3]}; prefix style={prefix or 'none'})"
+        )
+    return remap
+
+
+def load_text_encoder(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.float32,
+    ram_budget_bytes: int = 0,
+    stream: bool = True,
+) -> nn.Module:
+    directory = Path(directory)
+    config = _load_config(directory)
+    text_config = config.get("text_config", config)
+
+    if not stream:
+        model = _construct(Qwen2_5VLTextEncoder, text_config, meta=False)
+        sd = {}
+        for st_file in sorted(directory.glob("*.safetensors")):
+            sd.update(load_file(str(st_file), device="cpu"))
+        remap = _text_encoder_remap(list(sd), [k for k, _ in model.named_parameters()])
+        sd = {our: sd[ckpt] for our, ckpt in remap.items()}
+        model.load_state_dict(sd, strict=True)
+        return model.to(device=device, dtype=dtype).eval()
+
+    model = _construct(Qwen2_5VLTextEncoder, text_config, meta=True)
+
+    seeker = SafetensorsSeeker(directory, ram_budget_bytes=ram_budget_bytes)
+    remap = _text_encoder_remap(seeker.keys(), [k for k, _ in model.named_parameters()])
+    streamer = NaiveBlockStreamer(
+        model,
+        RemappedSeeker(seeker, remap),
+        stream_prefixes=("layers.",),
+        device=device,
+        dtype=dtype,
+    )
+    streamer.model.eval()
+    streamer.model._streamer = streamer  # lets the pipeline offload/onload resident tensors
+    return streamer.model
+
+
+# ---------------------------------------------------------------------------
+# vae (always resident — ~254 MB)
+# ---------------------------------------------------------------------------
+
+
+def load_vae(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.float32,
+) -> nn.Module:
+    directory = Path(directory)
+    config = _load_config(directory)
+    model = QwenImageVAE.from_config_dict(config)
+    sd = {}
+    for st_file in sorted(directory.glob("*.safetensors")):
+        sd.update(load_file(str(st_file), device="cpu"))
+    model.load_state_dict(sd, strict=True)
+    return model.to(device=device, dtype=dtype).eval()
+
+
+# ---------------------------------------------------------------------------
+# tokenizer
+# ---------------------------------------------------------------------------
+
+
+def load_tokenizer(directory: str | Path):
+    """HF fast tokenizer (transformers dep kept for tokenizer fidelity — the
+    34-token template alignment is tokenizer-specific; T2 verifies it)."""
+    from transformers import AutoTokenizer
+
+    return AutoTokenizer.from_pretrained(str(directory))
+
+
+# ---------------------------------------------------------------------------
+# Qwen-Image-2.1 (DESIGN.md §4 — single-stream transformer, Qwen3-VL TE,
+# RGBA Wan-family VAE). Same streaming pattern as above; the seeker factory
+# picks GGUF (unsloth quants — the product path) or safetensors automatically.
+# ---------------------------------------------------------------------------
+
+
+def _make_seeker(directory: Path, ram_budget_bytes: int, remap: dict[str, str] | None = None):
+    """GGUF when *.gguf files are present, else safetensors; optional remap."""
+    gguf_files = sorted(directory.glob("*.gguf"))
+    if gguf_files:
+        from darlun.engine.io.gguf_seeker import GgufSeeker
+
+        seeker = GgufSeeker(gguf_files, ram_budget_bytes=ram_budget_bytes)
+    else:
+        seeker = SafetensorsSeeker(directory, ram_budget_bytes=ram_budget_bytes)
+    if remap is not None:
+        seeker = RemappedSeeker(seeker, remap)
+    return seeker
+
+
+def _load_resident(model: nn.Module, seeker) -> nn.Module:
+    """Full-resident load through any seeker (big-GPU path / testing)."""
+    sd = {k: seeker.get(k) for k, _ in model.named_parameters()}
+    model.load_state_dict(sd, strict=True)
+    return model
+
+
+# ---------------------------------------------------------------------------
+# GGUF Qwen-Image-2.1 transformer keymap (unsloth layout -> our diffusers names)
+# ---------------------------------------------------------------------------
+
+_GGUF_Q21_PREFIX = "model.diffusion_model."
+
+
+class _GgufTransformer21Seeker:
+    """GGUF -> diffusers-identity keymap for the Qwen-Image-2.1 transformer.
+
+    The unsloth GGUF keeps diffusers naming under a ``model.diffusion_model.``
+    prefix but fuses each block's SwiGLU ``gate_layer``/``proj`` pair into one
+    ``img_mlp.gate_up.weight`` (gate first, up/proj second).  The wrapped
+    :class:`~darlun.engine.io.gguf_seeker.GgufSeeker` already returns tensors
+    reshaped to PyTorch layout, so this adapter only translates names and
+    splits the fused FFN weights.  Presents the same ``keys()/__contains__/
+    get()/get_many()/cache_stats()/close()`` surface, so the streaming engine
+    and :func:`_load_resident` consume it unchanged.
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+        self._remap: dict[str, tuple[str, str]] = {}
+        for ckpt_key in inner.keys():
+            if not ckpt_key.startswith(_GGUF_Q21_PREFIX):
+                continue
+            our = ckpt_key[len(_GGUF_Q21_PREFIX):]
+            if our.endswith(".img_mlp.gate_up.weight"):
+                base = our[: -len("gate_up.weight")]
+                self._remap[base + "gate_layer.weight"] = ("gate", ckpt_key)
+                self._remap[base + "proj.weight"] = ("up", ckpt_key)
+            else:
+                self._remap[our] = ("plain", ckpt_key)
+
+    def keys(self) -> list[str]:
+        return list(self._remap)
+
+    def __contains__(self, key: str) -> bool:
+        return key in self._remap
+
+    def __len__(self) -> int:
+        return len(self._remap)
+
+    def get(self, key: str, device=None, dtype=None) -> torch.Tensor:
+        kind, ckpt_key = self._remap[key]
+        tensor = self._inner.get(ckpt_key, device=device, dtype=dtype)
+        if kind == "gate":
+            tensor = tensor.chunk(2, dim=0)[0]
+        elif kind == "up":
+            tensor = tensor.chunk(2, dim=0)[1]
+        return tensor
+
+    def get_many(self, keys, device=None, dtype=None):
+        return {k: self.get(k, device=device, dtype=dtype) for k in keys}
+
+    def cache_stats(self):
+        return self._inner.cache_stats()
+
+    def warm(self):
+        self._inner.warm()
+
+    def close(self):
+        self._inner.close()
+
+
+def _transformer21_seeker(directory: Path, ram_budget_bytes: int, remap: dict[str, str] | None = None):
+    """Seeker for the 2.1 transformer: GGUF (auto keymap) or safetensors."""
+    gguf_files = sorted(directory.glob("*.gguf"))
+    if gguf_files:
+        from darlun.engine.io.gguf_seeker import GgufSeeker
+
+        seeker = GgufSeeker(gguf_files, ram_budget_bytes=ram_budget_bytes)
+        return _GgufTransformer21Seeker(seeker) if remap is None else RemappedSeeker(seeker, remap)
+    seeker = SafetensorsSeeker(directory, ram_budget_bytes=ram_budget_bytes)
+    if remap is not None:
+        seeker = RemappedSeeker(seeker, remap)
+    return seeker
+
+
+def load_transformer21(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.bfloat16,
+    ram_budget_bytes: int = 0,
+    vram_budget_bytes: int = 0,
+    stream: bool = True,
+    keymap: dict[str, str] | None = None,
+) -> nn.Module:
+    """QwenImage21Transformer from a diffusers-format or GGUF directory.
+
+    ``keymap``: checkpoint_key -> our_key translation for non-identity
+    checkpoints; None = identity (diffusers safetensors) or, for GGUF, the
+    built-in unsloth keymap (``model.diffusion_model.`` prefix + fused
+    ``img_mlp.gate_up.weight`` split).
+    """
+    from darlun.engine.models.qwen_image21.transformer import QwenImage21Transformer
+
+    directory = Path(directory)
+    config = _load_config(directory)
+    # keymap direction: our loader convention is our_key -> checkpoint_key
+    remap = {our: ck for ck, our in keymap.items()} if keymap else None
+
+    if not stream:
+        model = _construct(QwenImage21Transformer, config, meta=False)
+        seeker = _transformer21_seeker(directory, ram_budget_bytes, remap)
+        return _load_resident(model, seeker).to(device=device, dtype=dtype).eval()
+
+    model = _construct(QwenImage21Transformer, config, meta=True)
+    seeker = _transformer21_seeker(directory, ram_budget_bytes, remap)
+    streamer = NaiveBlockStreamer(
+        model, seeker, stream_prefixes=("transformer_blocks.",), device=device, dtype=dtype,
+        vram_budget_bytes=vram_budget_bytes,
+    )
+    streamer.model.eval()
+    streamer.model._streamer = streamer  # lets the pipeline offload/onload resident tensors
+    # pre-load the packed transformer weights into the RAM cache so the first
+    # denoise step starts warm (disk is read once, at startup)
+    if ram_budget_bytes > 0:
+        seeker.warm()
+    return streamer.model
+
+
+def load_text_encoder21(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.bfloat16,
+    ram_budget_bytes: int = 0,
+    stream: bool = True,
+) -> nn.Module:
+    """Qwen3VLTextEncoder from a transformers-format directory (checkpoint keys
+    carry the ``model.language_model.`` prefix; visual/lm_head are skipped)."""
+    from darlun.engine.models.text_encoder.qwen3vl import Qwen3VLTextEncoder
+
+    directory = Path(directory)
+    config = _load_config(directory)
+    text_config = config.get("text_config", config)
+
+    if not stream:
+        model = _construct(Qwen3VLTextEncoder, text_config, meta=False)
+        seeker = _make_seeker(directory, ram_budget_bytes)
+        remap = _text_encoder_remap(seeker.keys(), [k for k, _ in model.named_parameters()])
+        return _load_resident(model, RemappedSeeker(seeker, remap)).to(device=device, dtype=dtype).eval()
+
+    model = _construct(Qwen3VLTextEncoder, text_config, meta=True)
+    seeker = _make_seeker(directory, ram_budget_bytes)
+    remap = _text_encoder_remap(seeker.keys(), [k for k, _ in model.named_parameters()])
+    streamer = NaiveBlockStreamer(
+        model,
+        RemappedSeeker(seeker, remap),
+        stream_prefixes=("layers.",),
+        device=device,
+        dtype=dtype,
+    )
+    streamer.model.eval()
+    streamer.model._streamer = streamer  # lets the pipeline offload/onload resident tensors
+    return streamer.model
+
+
+def load_vae21(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.bfloat16,
+) -> nn.Module:
+    """QwenImage21VAE — always resident (RGBA Wan-family, ~1.4 GB bf16)."""
+    from darlun.engine.models.vae.qwen_image21_vae import QwenImage21VAE
+
+    directory = Path(directory)
+    config = _load_config(directory)
+    model = QwenImage21VAE.from_config_dict(config)
+    sd = {}
+    for st_file in sorted(directory.glob("*.safetensors")):
+        sd.update(load_file(str(st_file), device="cpu"))
+    model.load_state_dict(sd, strict=True)
+    # Tiling is left disabled: it was a workaround for a decode OOM whose real
+    # cause was an autograd leak (fixed), and its 256px/192px linear-blend
+    # stitching leaves visible seams. The server caps size at 1024px, which
+    # decodes full-res within budget; tiled_decode remains available if a
+    # caller re-enables it for large images.
+    model = model.to(device=device, dtype=dtype).eval()
+    # inference-only: without this the VAE's params (requires_grad=True by
+    # default, unlike the streamed transformer/TE) make autograd retain every
+    # intermediate activation during decode — a multi-GB leak per tile.
+    model.requires_grad_(False)
+    return model

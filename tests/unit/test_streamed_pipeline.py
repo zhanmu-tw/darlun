@@ -2,7 +2,7 @@
 
 Builds a tiny fake "model directory" (transformer + text-encoder + vae layouts
 with random weights — same tiny configs as the T1 oracle tests), loads it
-through ``QiQwenImagePipeline.from_pretrained`` twice — fully resident
+through ``DarlunQwenImagePipeline.from_pretrained`` twice — fully resident
 (``stream=False``) and block-streamed (``stream=True``) — and asserts the
 generated images are BIT-EXACT. This is the M1 acceptance criterion minus the
 real weights (T3 on owl).
@@ -20,8 +20,8 @@ torch = pytest.importorskip("torch")
 
 from safetensors.torch import save_file  # noqa: E402
 
-from qi.harness.compare import assert_bit_exact  # noqa: E402
-from qi.engine.qwen_image_pipeline import QiQwenImagePipeline  # noqa: E402
+from darlun.harness.compare import assert_bit_exact  # noqa: E402
+from darlun.engine.qwen_image_pipeline import DarlunQwenImagePipeline  # noqa: E402
 
 # Same tiny configs as tests/t1_arch/test_qwen_image_pipeline.py so the pieces
 # fit together: te hidden 512 == tf joint_attention_dim; vae z_dim 4 * 4 == tf
@@ -70,9 +70,9 @@ def _build_fake_model_dir(tmp_path):
     """diffusers/transformers layout dirs with random weights (identity keymaps
     for transformer/vae, ``model.language_model.`` prefix + visual/lm_head for
     the text encoder — the layouts the loader must handle)."""
-    from qi.engine.models.qwen_image.transformer import QwenImageTransformer
-    from qi.engine.models.text_encoder.qwen25_vl import Qwen2_5VLTextEncoder
-    from qi.engine.models.vae.qwen_image_vae import QwenImageVAE
+    from darlun.engine.models.qwen_image.transformer import QwenImageTransformer
+    from darlun.engine.models.text_encoder.qwen25_vl import Qwen2_5VLTextEncoder
+    from darlun.engine.models.vae.qwen_image_vae import QwenImageVAE
 
     g = torch.Generator().manual_seed(42)
 
@@ -109,8 +109,8 @@ def test_streamed_pipeline_bit_exact_vs_resident(tmp_path):
     model_dir = _build_fake_model_dir(tmp_path)
     tok = MockTokenizer()
 
-    ref = QiQwenImagePipeline.from_pretrained(str(model_dir), stream=False, tokenizer=tok)
-    streamed = QiQwenImagePipeline.from_pretrained(
+    ref = DarlunQwenImagePipeline.from_pretrained(str(model_dir), stream=False, tokenizer=tok)
+    streamed = DarlunQwenImagePipeline.from_pretrained(
         str(model_dir), stream=True, tokenizer=tok, ram_budget_gb=0.0,
     )
 
@@ -137,10 +137,10 @@ def test_streamed_pipeline_tiny_ram_budget(tmp_path):
     model_dir = _build_fake_model_dir(tmp_path)
     tok = MockTokenizer()
 
-    streamed = QiQwenImagePipeline.from_pretrained(
+    streamed = DarlunQwenImagePipeline.from_pretrained(
         str(model_dir), stream=True, tokenizer=tok, ram_budget_gb=0.000001,
     )
-    ref = QiQwenImagePipeline.from_pretrained(str(model_dir), stream=False, tokenizer=tok)
+    ref = DarlunQwenImagePipeline.from_pretrained(str(model_dir), stream=False, tokenizer=tok)
 
     from torch.nn.attention import SDPBackend, sdpa_kernel
 

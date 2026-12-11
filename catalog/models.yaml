@@ -5,7 +5,7 @@
 # (2026-12-11); repo IDs marked VERIFY must be shape-checked at integration
 # — never guessed into a runnable config.
 #
-# The setup flow (qi_setup.py) drives recommendations off `fit` + `quants`:
+# The setup flow (darlun_setup.py) drives recommendations off `fit` + `quants`:
 # it measures free VRAM/RAM at runtime, walks the quant ladder, and proposes
 # the largest quant that fits with headroom.
 

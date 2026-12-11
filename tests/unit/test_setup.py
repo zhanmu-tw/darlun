@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from qi.setup import detect_hardware, get_model, load_catalog, recommend_quant
+from darlun.setup import detect_hardware, get_model, load_catalog, recommend_quant
 
 
 def test_catalog_loads_and_has_21_entries():
@@ -41,7 +41,7 @@ def test_recommend_picks_largest_that_fits():
 
 
 def test_quant_fit_report_marks_recommended_and_unfit():
-    from qi.setup import quant_fit_report
+    from darlun.setup import quant_fit_report
 
     model = {
         "quants": [
@@ -74,7 +74,7 @@ def test_recommend_falls_back_to_smallest_when_nothing_fits():
 
 def test_detect_hardware_graceful_without_nvidia_smi(monkeypatch):
     # nvidia-smi absent (CPU box / non-NVIDIA) -> empty gpus, no crash
-    monkeypatch.setattr("qi.setup._run", lambda cmd: None)
+    monkeypatch.setattr("darlun.setup._run", lambda cmd: None)
     hw = detect_hardware()
     assert hw.gpus == []
     assert hw.ram_total_gb >= 0
@@ -95,7 +95,7 @@ def test_detect_hardware_parses_gpus(monkeypatch):
             return fake["--query-compute"]
         return None
 
-    monkeypatch.setattr("qi.setup._run", fake_run)
+    monkeypatch.setattr("darlun.setup._run", fake_run)
     hw = detect_hardware()
     assert len(hw.gpus) == 2
     assert hw.gpus[0].name == "NVIDIA RTX 3090"
@@ -106,24 +106,24 @@ def test_detect_hardware_parses_gpus(monkeypatch):
 
 
 def test_save_run_script(tmp_path):
-    from qi.setup import save_run_script
+    from darlun.setup import save_run_script
 
     script = save_run_script(
         tmp_path, "qwen-image-2.1", "Qwen-Image 2.1",
-        ["/opt/qiengine/.venv/bin/python", "-m", "qi.server",
-         "--model-dir", "/opt/qiengine/models/qwen-image-2.1", "--port", "8081"],
+        ["/opt/darlun/.venv/bin/python", "-m", "darlun.server",
+         "--model-dir", "/opt/darlun/models/qwen-image-2.1", "--port", "8081"],
     )
     assert script.name == "run-qwen-image-2.1.sh"
     assert script.exists()
     content = script.read_text()
-    assert "exec /opt/qiengine/.venv/bin/python -m qi.server" in content
-    assert "--model-dir /opt/qiengine/models/qwen-image-2.1" in content
+    assert "exec /opt/darlun/.venv/bin/python -m darlun.server" in content
+    assert "--model-dir /opt/darlun/models/qwen-image-2.1" in content
     assert content.startswith("#!/bin/sh")
     assert script.stat().st_mode & 0o111  # executable bit set
 
 
 def test_is_model_downloaded(tmp_path):
-    from qi.setup import is_model_downloaded
+    from darlun.setup import is_model_downloaded
 
     model = {"id": "m", "display": "M"}
     quant = {"file": "qwen-image-2.1-Q8_0.gguf", "gb": 7.6}

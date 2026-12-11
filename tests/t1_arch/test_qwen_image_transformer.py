@@ -16,8 +16,8 @@ pytest.importorskip("diffusers", reason="oracle dependency (dev extra)")
 
 from diffusers import QwenImageTransformer2DModel  # noqa: E402
 
-from qi.engine.models.qwen_image.transformer import QwenImageTransformer  # noqa: E402
-from qi.harness.compare import assert_bit_exact  # noqa: E402
+from darlun.engine.models.qwen_image.transformer import QwenImageTransformer  # noqa: E402
+from darlun.harness.compare import assert_bit_exact  # noqa: E402
 
 # inner_dim = 2*10 = 20; rope axes 2+4+4 = 10 = head_dim; img seq = 1*4*4 = 16
 TINY = dict(

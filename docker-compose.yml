@@ -1,15 +1,15 @@
-# QI Engine docker compose (DESIGN.md §6.6).
+# Darlun docker compose (DESIGN.md §6.6).
 #
 # Status: STUB — lands with M5. Planned shape:
 #
 # services:
-#   qi-engine:
+#   darlun:
 #     build: .
 #     ports: ["8080:8080"]
 #     environment:
-#       - QI_API_KEY=${QI_API_KEY:-}
+#       - DARLUN_API_KEY=${DARLUN_API_KEY:-}
 #     volumes:
-#       - qi-models:/models        # shared, resumable model cache
+#       - darlun-models:/models        # shared, resumable model cache
 #     deploy:
 #       resources:
 #         reservations:
@@ -19,4 +19,4 @@
 #               capabilities: [gpu]
 #
 # volumes:
-#   qi-models:
+#   darlun-models:

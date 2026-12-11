@@ -1,4 +1,4 @@
-# QI Engine
+# Darlun
 
 > Drop-in image generation & editing server for Qwen self-hosters on small GPUs.
 > Clone, run one setup script (or one `docker run`), and get an OpenAI-compatible
@@ -25,8 +25,8 @@ oracles (36 tests). **M1 next**: first pixels on real weights (GPU machine).
 ## Quickstart (planned for M5)
 
 ```bash
-git clone git@git.services.milktea.tw:AgentOps/QIEngine.git
-cd QIEngine
+git clone git@git.services.milktea.tw:AgentOps/Darlun.git
+cd Darlun
 ./setup.sh          # first run: guided; later runs: straight to the server
 ```
 
@@ -49,8 +49,8 @@ must be bit-identical to full-resident output, verified against a diffusers orac
 
 ## Repository layout
 
-See DESIGN.md §7. Short version: `src/qi/engine/` is the streaming engine
-(models, runtime scheduler, io/seekers), `src/qi/server/` the API, `src/qi/mcp/`
+See DESIGN.md §7. Short version: `src/darlun/engine/` is the streaming engine
+(models, runtime scheduler, io/seekers), `src/darlun/server/` the API, `src/darlun/mcp/`
 the MCP server, `catalog/` the curated model list, `tests/` the three-tier
 correctness harness.
 

@@ -18,7 +18,7 @@ pytest.importorskip("fastapi")
 
 from PIL import Image  # noqa: E402
 
-from qi.server.app import create_app  # noqa: E402
+from darlun.server.app import create_app  # noqa: E402
 
 
 class StubPipeline:

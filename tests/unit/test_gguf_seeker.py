@@ -14,7 +14,7 @@ import pytest
 torch = pytest.importorskip("torch")
 gguf = pytest.importorskip("gguf")
 
-from qi.engine.io.gguf_seeker import GgufSeeker  # noqa: E402
+from darlun.engine.io.gguf_seeker import GgufSeeker  # noqa: E402
 
 
 def _write_gguf(path, tensors: dict[str, np.ndarray], ggml_type: str = "F32"):

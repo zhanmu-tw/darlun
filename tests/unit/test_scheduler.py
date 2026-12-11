@@ -15,8 +15,8 @@ pytest.importorskip("diffusers", reason="oracle dependency (dev extra)")
 from diffusers import FlowMatchEulerDiscreteScheduler  # noqa: E402
 from diffusers.pipelines.qwenimage.pipeline_qwenimage import calculate_shift  # noqa: E402
 
-from qi.engine.models.sampler.flow_match_euler import FlowMatchEulerSchedule  # noqa: E402
-from qi.harness.compare import assert_bit_exact  # noqa: E402
+from darlun.engine.models.sampler.flow_match_euler import FlowMatchEulerSchedule  # noqa: E402
+from darlun.harness.compare import assert_bit_exact  # noqa: E402
 
 # Qwen/Qwen-Image scheduler/scheduler_config.json
 SCHED_CFG = dict(

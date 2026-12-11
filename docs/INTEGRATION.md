@@ -8,13 +8,13 @@ Status: stub — full content lands with M5 (DESIGN.md §6.4 is the spec).
 2. Connection Type: **OpenAI compatible**
 3. API base URL: `http://<your-box>:<port>/v1`
 4. Ensure the instance has `ENABLE_IMAGE_GENERATION=1`
-5. Pick the QI Engine model (discovered via `/v1/models`) and generate
+5. Pick the Darlun model (discovered via `/v1/models`) and generate
 
 The chat LLM is not involved — OpenWebUI calls `/v1/images/generations` directly.
 
 ## Path B — MCP tools (agentic)
 
-Register the QI Engine MCP server with your client (Claude Code, OpenCode,
+Register the Darlun MCP server with your client (Claude Code, OpenCode,
 OpenWebUI tools). The LLM decides to call `generate_image` / `edit_image`;
 images come back as MCP image content blocks.
 

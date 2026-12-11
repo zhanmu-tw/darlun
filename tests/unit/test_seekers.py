@@ -10,7 +10,7 @@ torch = pytest.importorskip("torch")
 
 from safetensors.torch import save_file  # noqa: E402
 
-from qi.engine.io.seekers import RemappedSeeker, SafetensorsSeeker  # noqa: E402
+from darlun.engine.io.seekers import RemappedSeeker, SafetensorsSeeker  # noqa: E402
 
 
 def test_discovery_via_index(tmp_path):

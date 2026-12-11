@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M1 runbook — QI Engine on owl (or any Linux box with an NVIDIA GPU).
+# M1 runbook — Darlun on owl (or any Linux box with an NVIDIA GPU).
 #
 # Usage:  bash scripts/m1_owl.sh <step>
 #   setup     venv + torch(CUDA) + deps + editable install
@@ -9,19 +9,19 @@
 #   all       setup + download + t2 + t3
 #
 # Run inside tmux for anything long (download/t3):
-#   tmux new -s m1 'bash /opt/qiengine/scripts/m1_owl.sh all 2>&1 | tee /opt/qiengine/logs/m1-all.log'
+#   tmux new -s m1 'bash /opt/darlun/scripts/m1_owl.sh all 2>&1 | tee /opt/darlun/logs/m1-all.log'
 #
 # Env overrides:
-#   REPO        repo root            (default /opt/qiengine)
-#   QI_MODEL_DIR weights dir         (default $REPO/models/Qwen-Image)
-#   QI_RESULTS  T3 PNG output        (default /tmp/qi_m1_results)
-#   QI_M1_STEPS denoise steps for T3 (default 20)
+#   REPO        repo root            (default /opt/darlun)
+#   DARLUN_MODEL_DIR weights dir         (default $REPO/models/Qwen-Image)
+#   DARLUN_RESULTS  T3 PNG output        (default /tmp/darlun_m1_results)
+#   DARLUN_M1_STEPS denoise steps for T3 (default 20)
 #   TORCH_INDEX pip index for torch  (default https://download.pytorch.org/whl/cu126)
 set -euo pipefail
 
-REPO="${REPO:-/opt/qiengine}"
-QI_MODEL_DIR="${QI_MODEL_DIR:-$REPO/models/Qwen-Image}"
-QI_RESULTS="${QI_RESULTS:-/tmp/qi_m1_results}"
+REPO="${REPO:-/opt/darlun}"
+DARLUN_MODEL_DIR="${DARLUN_MODEL_DIR:-$REPO/models/Qwen-Image}"
+DARLUN_RESULTS="${DARLUN_RESULTS:-/tmp/darlun_m1_results}"
 TORCH_INDEX="${TORCH_INDEX:-https://download.pytorch.org/whl/cu126}"
 VENV="$REPO/.venv"
 LOGS="$REPO/logs"
@@ -54,32 +54,32 @@ step_setup() {
 }
 
 step_download() {
-    log "download: Qwen/Qwen-Image -> $QI_MODEL_DIR (~57 GB, resumable)"
+    log "download: Qwen/Qwen-Image -> $DARLUN_MODEL_DIR (~57 GB, resumable)"
     "$VENV/bin/python" - <<EOF
 from huggingface_hub import snapshot_download
 path = snapshot_download(
     "Qwen/Qwen-Image",
-    local_dir="$QI_MODEL_DIR",
+    local_dir="$DARLUN_MODEL_DIR",
     allow_patterns=["transformer/*", "text_encoder/*", "vae/*", "tokenizer/*"],
     max_workers=4,
 )
 print("downloaded to", path)
 EOF
     log "download: done"
-    du -sh "$QI_MODEL_DIR"
+    du -sh "$DARLUN_MODEL_DIR"
 }
 
 step_t2() {
     log "t2: real-weight header checks"
-    (cd "$REPO" && QI_MODEL_DIR="$QI_MODEL_DIR" "$VENV/bin/python" -m pytest tests/t2_loading -q -s)
+    (cd "$REPO" && DARLUN_MODEL_DIR="$DARLUN_MODEL_DIR" "$VENV/bin/python" -m pytest tests/t2_loading -q -s)
 }
 
 step_t3() {
     log "t3: GPU streaming golden (needs ~3.5 GB free VRAM; check nvidia-smi)"
     nvidia-smi --query-gpu=index,memory.free --format=csv,noheader || true
-    (cd "$REPO" && QI_MODEL_DIR="$QI_MODEL_DIR" QI_RESULTS="$QI_RESULTS" \
+    (cd "$REPO" && DARLUN_MODEL_DIR="$DARLUN_MODEL_DIR" DARLUN_RESULTS="$DARLUN_RESULTS" \
         "$VENV/bin/python" -m pytest tests/t3_golden -q -s 2>&1 | tee "$LOGS/m1-t3.log")
-    log "t3: PNGs in $QI_RESULTS"
+    log "t3: PNGs in $DARLUN_RESULTS"
 }
 
 case "${1:-all}" in

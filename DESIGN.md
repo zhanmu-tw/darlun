@@ -1,6 +1,6 @@
-# QI Engine — Design Document
+# Darlun — Design Document
 
-> **Working name:** QI Engine (Qwen Image Engine). Final name is an open question (§12).
+> **Working name:** Darlun (Qwen Image Engine). Final name is an open question (§12).
 > **Status:** Draft v1 — for review before implementation starts.
 > **One-liner:** A drop-in image generation & editing server for Qwen self-hosters on small GPUs. Clone, run one setup script (or one `docker run`), get an OpenAI-compatible endpoint your agent / OpenWebUI / MCP client can call. No ComfyUI, no node graphs, no manual model wrangling.
 
@@ -13,10 +13,10 @@ endpoint on their box. What they *don't* have is image generation: the options t
 ComfyUI (heavy, node-graph workflows, its own server semantics) or raw diffusers scripts
 (requirement archaeology, model-format puzzles, VRAM OOMs on consumer cards).
 
-**QI Engine fills that gap for the ≤8 GB VRAM crowd** — the same people who bought a small
+**Darlun fills that gap for the ≤8 GB VRAM crowd** — the same people who bought a small
 NVIDIA card and a lot of system RAM:
 
-|                  | ComfyUI           | Raw diffusers        | WeeLLM (library)     | **QI Engine**              |
+|                  | ComfyUI           | Raw diffusers        | WeeLLM (library)     | **Darlun**              |
 | ---------------- | ----------------- | -------------------- | -------------------- | -------------------------- |
 | Setup            | heavy, manual     | manual               | pip + CLI flags      | **one script / one image** |
 | Interface        | node graphs       | your own code        | Python API           | **OpenAI Images API + MCP**|
@@ -338,7 +338,7 @@ text chat and image creation as different model endpoints. The knowledge of our
 engine lives entirely in **the admin's configuration** — it's a dumb, direct HTTP call.
 
 ```
-user triggers image gen → OpenWebUI ──POST /v1/images/generations──▶ QI Engine
+user triggers image gen → OpenWebUI ──POST /v1/images/generations──▶ Darlun
                           (LLM not involved)
 ```
 
@@ -352,7 +352,7 @@ user's LLM has solid native tool-calling (a documented caveat, not a bug we can 
 
 ```
 user: "make an image of a fox" → Qwen decides → tool call
-  → OpenWebUI dispatcher → QI Engine MCP server → image → back to chat
+  → OpenWebUI dispatcher → Darlun MCP server → image → back to chat
 ```
 
 |                 | Path A (Images API)       | Path B (MCP tool)          |
@@ -373,7 +373,7 @@ Consequences for the implementation:
   and the MCP client config JSON for Path B.
 - Path A is the zero-friction default; Path B is the powerful-but-fragile one.
 
-### 6.5 Setup script (`setup.sh` + `qi_setup.py`) — Strata patterns
+### 6.5 Setup script (`setup.sh` + `darlun_setup.py`) — Strata patterns
 
 ```
 ./setup.sh                # first run: guided; later runs: straight to server
@@ -418,12 +418,12 @@ Re-running skips everything completed; `--setup` re-enters the question flow (ch
 ## 7. Repository Structure
 
 ```
-qi-engine/
+darlun/
 ├── README.md               # quickstart: clone → setup.sh → integrate
 ├── DESIGN.md               # this document
 ├── LICENSE                 # MIT (proposed)
 ├── setup.sh                # entry point (Strata pattern)
-├── qi_setup.py             # guided flow implementation
+├── darlun_setup.py             # guided flow implementation
 │                           # NOTE: NOT named setup.py — setuptools executes a root
 │                           # setup.py during build hooks (hit during M0: the stub's
 │                           # exit(1) broke `pip install -e .`)
@@ -432,7 +432,7 @@ qi-engine/
 ├── catalog/
 │   ├── models.yaml
 │   └── tiers.yaml          # hardware-tier definitions & recommendation rules
-├── src/qi/
+├── src/darlun/
 │   ├── engine/
 │   │   ├── models/         # qwen_image/, text_encoder/, vae/, sampler/
 │   │   ├── runtime/        # placement, scheduler, budget
@@ -537,7 +537,7 @@ ranking in setup, multi-model hot-swap.
 
 ## 12. Open Questions
 
-1. **Name** — "QI Engine" is a placeholder (the workspace folder is `QIEngine`). Alternatives
+1. **Name** — "Darlun" is a placeholder (the workspace folder is `Darlun`). Alternatives
    to consider: something evoking small-footprint + Qwen + images. Decide before repo creation.
 2. **Repo host** — GitHub org vs personal account; CI choice (GitHub Actions; GPU runner story
    for T3 — local manual runs first, GPU CI later).

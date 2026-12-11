@@ -16,8 +16,8 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("diffusers", reason="oracle dependency (dev extra)")
 
-from qi.engine.models.vae.qwen_image_vae import QwenImageVAE  # noqa: E402
-from qi.harness.compare import assert_bit_exact  # noqa: E402
+from darlun.engine.models.vae.qwen_image_vae import QwenImageVAE  # noqa: E402
+from darlun.harness.compare import assert_bit_exact  # noqa: E402
 
 TINY = dict(
     base_dim=16,

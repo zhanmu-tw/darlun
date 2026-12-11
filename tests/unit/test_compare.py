@@ -1,4 +1,4 @@
-"""Unit tests for qi.harness.compare (the oracle comparison helpers)."""
+"""Unit tests for darlun.harness.compare (the oracle comparison helpers)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from qi.harness.compare import (
+from darlun.harness.compare import (
     assert_bit_exact,
     assert_within_tolerance,
     compare,

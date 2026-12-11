@@ -27,7 +27,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from qi.engine.io.gguf import (  # noqa: E402
+from darlun.engine.io.gguf import (  # noqa: E402
     GgufFile,
     _BLOCK_SPECS,
     dequantize_packed,
@@ -38,7 +38,7 @@ from qi.engine.io.gguf import (  # noqa: E402
     type_name,
 )
 
-GGUF_DIR = Path(os.environ.get("QI_GGUF_DIR", Path(__file__).resolve().parents[2] / "models" / "gguf"))
+GGUF_DIR = Path(os.environ.get("DARLUN_GGUF_DIR", Path(__file__).resolve().parents[2] / "models" / "gguf"))
 Q4_K_PATH = GGUF_DIR / "qwen-image-2.1-Q4_K_M.gguf"
 F16_PATH = GGUF_DIR / "qwen-image-2.1-F16.gguf"
 
@@ -47,7 +47,7 @@ NEEDS_FILES = Q4_K_PATH.exists() and F16_PATH.exists()
 
 def _require_files():
     if not NEEDS_FILES:
-        pytest.skip(f"GGUF files not found under {GGUF_DIR} (set QI_GGUF_DIR)")
+        pytest.skip(f"GGUF files not found under {GGUF_DIR} (set DARLUN_GGUF_DIR)")
 
 
 # ---------------------------------------------------------------------------
@@ -91,9 +91,9 @@ def test_structural_parse_and_naming():
 def test_keymap_covers_model_params():
     """The GGUF keymap (prefix strip + gate_up split) covers every model param."""
     _require_files()
-    from qi.engine.io.gguf_seeker import GgufSeeker
-    from qi.engine.loader import _GgufTransformer21Seeker
-    from qi.engine.models.qwen_image21.transformer import QwenImage21Transformer
+    from darlun.engine.io.gguf_seeker import GgufSeeker
+    from darlun.engine.loader import _GgufTransformer21Seeker
+    from darlun.engine.models.qwen_image21.transformer import QwenImage21Transformer
 
     config = dict(
         patch_size=1, in_channels=64, out_channels=64, num_layers=32,
@@ -221,7 +221,7 @@ def _dequant_prefix(reader: GgufFile, name: str, cap: int | None):
             packed = packed[: n_blocks * block_bytes]
         else:
             # passthrough: 1 element per itemsize bytes
-            from qi.engine.io.gguf import _PASSTHROUGH, _itemsize
+            from darlun.engine.io.gguf import _PASSTHROUGH, _itemsize
 
             numel = cap
             packed = packed[: cap * _itemsize(_PASSTHROUGH[info.type])]

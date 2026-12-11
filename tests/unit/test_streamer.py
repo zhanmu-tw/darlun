@@ -13,10 +13,10 @@ torch = pytest.importorskip("torch")
 
 from safetensors.torch import save_file  # noqa: E402
 
-from qi.engine.io.seekers import SafetensorsSeeker  # noqa: E402
-from qi.engine.models.qwen_image.transformer import QwenImageTransformer  # noqa: E402
-from qi.engine.runtime.streamer import NaiveBlockStreamer  # noqa: E402
-from qi.harness.compare import assert_bit_exact  # noqa: E402
+from darlun.engine.io.seekers import SafetensorsSeeker  # noqa: E402
+from darlun.engine.models.qwen_image.transformer import QwenImageTransformer  # noqa: E402
+from darlun.engine.runtime.streamer import NaiveBlockStreamer  # noqa: E402
+from darlun.harness.compare import assert_bit_exact  # noqa: E402
 
 TINY = dict(
     patch_size=2, in_channels=16, out_channels=4, num_layers=2,
@@ -137,7 +137,7 @@ def test_pin_set_all_blocks_resident(tmp_path):
 
 def test_pin_set_partial(tmp_path):
     """A budget that fits exactly one block pins block 0, streams block 1."""
-    from qi.engine.runtime.streamer import _PIN_HEADROOM_BYTES
+    from darlun.engine.runtime.streamer import _PIN_HEADROOM_BYTES
 
     _write_weights(tmp_path)
     seeker = SafetensorsSeeker(tmp_path)

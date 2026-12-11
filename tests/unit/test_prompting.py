@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import torch
 
-from qi.engine.models.text_encoder.prompting import (
+from darlun.engine.models.text_encoder.prompting import (
     PROMPT_TEMPLATE_ENCODE,
     TEMPLATE_START_IDX,
     encode_prompt,

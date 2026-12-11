@@ -13,8 +13,8 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("transformers", reason="oracle dependency (dev extra)")
 
-from qi.engine.models.text_encoder.qwen25_vl import Qwen2_5VLTextEncoder  # noqa: E402
-from qi.harness.compare import assert_bit_exact  # noqa: E402
+from darlun.engine.models.text_encoder.qwen25_vl import Qwen2_5VLTextEncoder  # noqa: E402
+from darlun.harness.compare import assert_bit_exact  # noqa: E402
 
 # head_dim=128 matches the default mrope_section [16,24,24] (sums to 64 = 128//2);
 # GQA exercised via 4 query heads / 2 kv heads.

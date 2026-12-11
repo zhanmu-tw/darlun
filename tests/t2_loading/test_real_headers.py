@@ -1,7 +1,7 @@
 """T2: real-weight header checks — no GPU, minimal RAM (DESIGN.md §4.5).
 
-Runs against the downloaded Qwen/Qwen-Image directory (``QI_MODEL_DIR``,
-default ``/opt/qiengine/models/Qwen-Image``). Skipped when weights are absent,
+Runs against the downloaded Qwen/Qwen-Image directory (``DARLUN_MODEL_DIR``,
+default ``/opt/darlun/models/Qwen-Image``). Skipped when weights are absent,
 so the suite stays green on dev boxes.
 
 Checks (headers only — no tensor data is loaded):
@@ -27,13 +27,13 @@ torch = pytest.importorskip("torch")
 
 from safetensors import safe_open  # noqa: E402
 
-MODEL_DIR = Path(os.environ.get("QI_MODEL_DIR", "/opt/qiengine/models/Qwen-Image"))
+MODEL_DIR = Path(os.environ.get("DARLUN_MODEL_DIR", "/opt/darlun/models/Qwen-Image"))
 
 
 @pytest.fixture(scope="module")
 def model_dir() -> Path:
     if not (MODEL_DIR / "transformer" / "config.json").exists():
-        pytest.skip(f"no real weights at {MODEL_DIR} (set QI_MODEL_DIR)")
+        pytest.skip(f"no real weights at {MODEL_DIR} (set DARLUN_MODEL_DIR)")
     return MODEL_DIR
 
 
@@ -67,7 +67,7 @@ def _header_shapes(keys_and_paths: dict[str, Path]) -> dict[str, tuple]:
 
 @pytest.mark.t2
 def test_transformer_full_coverage(model_dir):
-    from qi.engine.models.qwen_image.transformer import QwenImageTransformer
+    from darlun.engine.models.qwen_image.transformer import QwenImageTransformer
 
     tf_dir = model_dir / "transformer"
     config = json.loads((tf_dir / "config.json").read_text())
@@ -95,8 +95,8 @@ def test_transformer_full_coverage(model_dir):
 
 @pytest.mark.t2
 def test_text_encoder_keymap_coverage(model_dir):
-    from qi.engine.loader import _text_encoder_remap
-    from qi.engine.models.text_encoder.qwen25_vl import Qwen2_5VLTextEncoder
+    from darlun.engine.loader import _text_encoder_remap
+    from darlun.engine.models.text_encoder.qwen25_vl import Qwen2_5VLTextEncoder
 
     te_dir = model_dir / "text_encoder"
     config = json.loads((te_dir / "config.json").read_text())
@@ -125,7 +125,7 @@ def test_text_encoder_keymap_coverage(model_dir):
 
 @pytest.mark.t2
 def test_vae_full_coverage(model_dir):
-    from qi.engine.models.vae.qwen_image_vae import QwenImageVAE
+    from darlun.engine.models.vae.qwen_image_vae import QwenImageVAE
 
     vae_dir = model_dir / "vae"
     config = json.loads((vae_dir / "config.json").read_text())
@@ -158,7 +158,7 @@ def test_tokenizer_34_token_alignment(model_dir):
     """
     from transformers import AutoTokenizer
 
-    from qi.engine.models.text_encoder.prompting import (
+    from darlun.engine.models.text_encoder.prompting import (
         PROMPT_TEMPLATE_ENCODE,
         TEMPLATE_START_IDX,
     )

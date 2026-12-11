@@ -25,12 +25,12 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("diffusers", reason="oracle dependency (dev extra)")
 pytest.importorskip("transformers", reason="oracle dependency (dev extra)")
 
-from qi.engine.models.qwen_image21.transformer import QwenImage21Transformer  # noqa: E402
-from qi.engine.models.sampler.flow_match_euler import FlowMatchEulerSchedule  # noqa: E402
-from qi.engine.models.text_encoder.qwen3vl import Qwen3VLTextEncoder  # noqa: E402
-from qi.engine.models.vae.qwen_image21_vae import QwenImage21VAE  # noqa: E402
-from qi.engine.qwen_image21_pipeline import QiQwenImage21Pipeline  # noqa: E402
-from qi.harness.compare import assert_bit_exact  # noqa: E402
+from darlun.engine.models.qwen_image21.transformer import QwenImage21Transformer  # noqa: E402
+from darlun.engine.models.sampler.flow_match_euler import FlowMatchEulerSchedule  # noqa: E402
+from darlun.engine.models.text_encoder.qwen3vl import Qwen3VLTextEncoder  # noqa: E402
+from darlun.engine.models.vae.qwen_image21_vae import QwenImage21VAE  # noqa: E402
+from darlun.engine.qwen_image21_pipeline import DarlunQwenImage21Pipeline  # noqa: E402
+from darlun.harness.compare import assert_bit_exact  # noqa: E402
 
 TEXT_CFG = dict(
     vocab_size=97, hidden_size=64, intermediate_size=128, num_hidden_layers=2,
@@ -165,7 +165,7 @@ def pipelines():
     our_tf.load_state_dict(ref_tf.state_dict(), strict=True)
     our_vae = QwenImage21VAE(**VAE_CFG).eval()
     our_vae.load_state_dict(ref_vae.state_dict(), strict=True)
-    our_pipe = QiQwenImage21Pipeline(
+    our_pipe = DarlunQwenImage21Pipeline(
         our_tf, our_te, proc, our_vae,
         schedule=FlowMatchEulerSchedule.from_config_dict(SCHED_CFG),
         device="cpu",
