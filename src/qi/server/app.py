@@ -23,6 +23,7 @@ import time
 from typing import Any
 
 from pydantic import BaseModel
+from starlette.requests import Request
 
 from .jobs import JobManager
 
@@ -88,7 +89,7 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
     ``system_info``: optional zero-arg callable returning a dict of GPU/RAM
     metrics (e.g. ``qi.setup.detect_hardware``) for ``/v1/system`` + dashboard.
     """
-    from fastapi import FastAPI, HTTPException, Request
+    from fastapi import FastAPI, HTTPException
     from fastapi.responses import HTMLResponse, StreamingResponse
 
     def _system_report():
