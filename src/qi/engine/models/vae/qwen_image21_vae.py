@@ -47,11 +47,14 @@ exposed here as plain config values, never parameters.
 
 from __future__ import annotations
 
+import logging
 from typing import Sequence
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+logger = logging.getLogger("qi.engine.vae")
 
 
 # ---------------------------------------------------------------------------
@@ -670,10 +673,19 @@ class Decoder3d(nn.Module):
         self.conv_out = CausalConv3d(out_dim, out_channels, 3, padding=1)
 
     def forward(self, x: torch.Tensor, first_chunk: bool = False) -> torch.Tensor:
+        def _vram(tag):
+            if torch.cuda.is_available():
+                logger.info("decoder %s: x=%s vram=%.2f GB", tag, tuple(x.shape),
+                            torch.cuda.memory_allocated() / 1e9)
+
+        _vram("entry")
         x = self.conv_in(x)
+        _vram("conv_in")
         x = self.mid_block(x)
-        for up_block in self.up_blocks:
+        _vram("mid_block")
+        for idx, up_block in enumerate(self.up_blocks):
             x = up_block(x, first_chunk=first_chunk)
+            _vram(f"up_block{idx}")
         x = self.norm_out(x)
         x = self.nonlinearity(x)
         x = self.conv_out(x)
