@@ -187,6 +187,22 @@ class QiQwenImage21Pipeline:
         if streamer is not None:
             streamer.release_resident_refs()
 
+    def _offload_transformer(self):
+        """Move the transformer's pin set (blocks kept resident across denoise
+        steps) to CPU so a full-res VAE decode has room. The seeker's warm RAM
+        cache makes re-pinning cheap."""
+        streamer = getattr(self.transformer, "_streamer", None)
+        if streamer is not None:
+            streamer.offload_pinned()
+            if self.device.type == "cuda":
+                torch.cuda.empty_cache()
+
+    def _onload_transformer(self):
+        """Re-pin the transformer's blocks on-device (idempotent)."""
+        streamer = getattr(self.transformer, "_streamer", None)
+        if streamer is not None:
+            streamer.onload_pinned()
+
     @staticmethod
     def _log_vram(tag: str):
         if torch.cuda.is_available():
@@ -357,6 +373,7 @@ class QiQwenImage21Pipeline:
             )
 
         # 5. denoise loop
+        self._onload_transformer()  # re-pin if a prior decode left it offloaded
         for i in range(num_inference_steps):
             if progress_cb:
                 progress_cb("denoising", i, num_inference_steps)
@@ -389,7 +406,16 @@ class QiQwenImage21Pipeline:
             torch.tensor(self.vae.latents_std).view(1, z_dim, 1, 1, 1).to(latents.device, latents.dtype)
         )
         latents = latents * std + mean
-        image = self.vae.decode(latents)[:, :, 0]
+        # denoise is done: free the transformer pin set so the full-res VAE
+        # decode (no tiling) fits, then re-pin for the next request
+        self._offload_transformer()
+        try:
+            image = self.vae.decode(latents)[:, :, 0]
+        finally:
+            try:
+                self._onload_transformer()
+            except RuntimeError:
+                pass  # decode already failed; re-pin happens on the next request
 
         if output_type == "pt":
             return image

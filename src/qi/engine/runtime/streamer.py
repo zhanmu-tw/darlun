@@ -216,5 +216,30 @@ class NaiveBlockStreamer:
         module to another device and actually free the VRAM."""
         self._resident.clear()
 
+    def offload_pinned(self) -> None:
+        """Move pinned blocks + resident tensors to CPU to free VRAM (e.g. just
+        before a full-res VAE decode, after the denoise loop is done). The
+        seeker's warm RAM cache makes re-loading cheap."""
+        self._move_pinned(torch.device("cpu"))
+
+    def onload_pinned(self) -> None:
+        """Move pinned blocks + resident tensors back to the compute device.
+        Idempotent: tensors already on ``self.device`` are left alone."""
+        self._move_pinned(self.device)
+
+    def _move_pinned(self, device: torch.device) -> None:
+        for store in (self._resident, self._pinned):
+            for key in list(store):
+                t = store[key]
+                if t.device == device:
+                    continue
+                moved = t.to(device=device, dtype=self.dtype)
+                store[key] = moved
+                parts = key.split(".")
+                owner = self.model
+                for part in parts[:-1]:
+                    owner = getattr(owner, part)
+                owner._parameters[parts[-1]] = nn.Parameter(moved, requires_grad=False)
+
     def block_keys(self) -> list[str]:
         return [full_key for spec in self._specs.values() for _o, _p, full_key, _m in spec]

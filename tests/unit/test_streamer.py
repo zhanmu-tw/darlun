@@ -158,3 +158,21 @@ def test_pin_set_partial(tmp_path):
     with torch.no_grad():
         streamer.model(*_inputs(g))
     assert model.transformer_blocks[1].attn.to_q.weight.is_meta  # streamed block evicted after
+
+
+def test_offload_onload_pinned_roundtrip(tmp_path):
+    """offload_pinned/onload_pinned are idempotent and preserve the forward."""
+    ref = _write_weights(tmp_path)
+    seeker = SafetensorsSeeker(tmp_path)
+    model = _meta_model(tmp_path)
+    streamer = NaiveBlockStreamer(
+        model, seeker, stream_prefixes=("transformer_blocks.",), vram_budget_bytes=10 * 2**30,
+    )
+    streamer.model.eval()
+    streamer.offload_pinned()
+    streamer.onload_pinned()
+    g = torch.Generator().manual_seed(7)
+    with torch.no_grad():
+        ref_out = ref(*_inputs(g))
+        our_out = streamer.model(*_inputs(g))
+    assert_bit_exact({"out": ref_out}, {"out": our_out}, context="offload/onload bit-exact")
