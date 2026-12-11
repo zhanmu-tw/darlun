@@ -315,23 +315,23 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
 
 HTML_PAGE = """<!doctype html>
 <html><head><meta charset="utf-8"><title>QI Engine</title><style>
-@font-face{font-family:"Outfit";src:url("/static/fonts/outfit-latin-wght.woff2") format("woff2-variations");font-weight:100 900;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
-@font-face{font-family:"Outfit";src:url("/static/fonts/outfit-latin-ext-wght.woff2") format("woff2-variations");font-weight:100 900;font-display:swap;unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Space Grotesk";src:url("/static/fonts/space-grotesk-latin-wght.woff2") format("woff2-variations");font-weight:300 700;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Space Grotesk";src:url("/static/fonts/space-grotesk-latin-ext-wght.woff2") format("woff2-variations");font-weight:300 700;font-display:swap;unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
 :root{
-  --st-bg:#0e1113;--st-surface:#161a1d;--st-surface-2:#1d2226;
-  --st-line:#2a3036;--st-line-soft:#22272c;
-  --st-ink:#eef1f3;--st-ink-soft:#c7cdd3;--st-ink-muted:#8e979f;--st-icon:#c7cdd3;
-  --st-accent:#34d399;--st-accent-hover:#4ade80;--st-accent-ink:#052e20;
-  --st-accent-tint:rgba(52,211,153,.12);--st-accent-text:#4ade80;
-  --st-info:#3aa9ff;--st-info-tint:rgba(58,169,255,.12);--st-info-text:#7cc4ff;
-  --st-warn:#f5b53d;--st-warn-tint:rgba(245,181,61,.12);--st-warn-text:#f8c96a;
-  --st-danger:#ff5a6e;--st-danger-tint:rgba(255,90,110,.12);--st-danger-text:#ff8a98;
-  --st-focus:#7b93ff;--st-code-bg:#0a0c0e;--st-code-ink:#e6e9ec;
+  --st-bg:#0d0f16;--st-surface:#151824;--st-surface-2:#1c1f2d;
+  --st-line:#2a2e40;--st-line-soft:#222636;
+  --st-ink:#eef0f6;--st-ink-soft:#c8ccda;--st-ink-muted:#8e94a8;--st-icon:#c8ccda;
+  --st-accent:#8b7cf6;--st-accent-hover:#9d8cff;--st-accent-ink:#140d2b;
+  --st-accent-tint:rgba(139,124,246,.14);--st-accent-text:#a99cff;
+  --st-info:#4aa8ff;--st-info-tint:rgba(74,168,255,.14);--st-info-text:#7cc4ff;
+  --st-warn:#f5b53d;--st-warn-tint:rgba(245,181,61,.14);--st-warn-text:#f8c96a;
+  --st-danger:#ff5a6e;--st-danger-tint:rgba(255,90,110,.14);--st-danger-text:#ff8a98;
+  --st-focus:#8b7cf6;--st-code-bg:#0a0c12;--st-code-ink:#e6e9ec;
   --st-sh-card:0 1px 2px rgba(0,0,0,.4);
   --st-sh-bar:0 12px 32px rgba(0,0,0,.45),0 2px 6px rgba(0,0,0,.35);
   --st-sh-pop:0 16px 48px rgba(0,0,0,.55),0 1px 3px rgba(0,0,0,.4);
   --st-ease:cubic-bezier(.2,.7,.2,1);--st-dur:160ms;
-  --st-font:"Outfit",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --st-font:"Space Grotesk",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --st-font-mono:ui-monospace,"SF Mono","Cascadia Code",Consolas,monospace;
   --st-fs-xs:12px;--st-fs-sm:13px;--st-fs-md:14px;--st-fs-base:16px;--st-fs-lg:18px;--st-fs-xl:24px;--st-fs-stat:32px;
   --st-r-sm:8px;--st-r-md:14px;--st-r-lg:20px;--st-r-xl:24px;--st-r-pill:9999px;
@@ -343,7 +343,7 @@ a{color:var(--st-accent-text);text-decoration:none}a:hover{text-decoration:under
 :focus-visible{outline:2px solid var(--st-focus);outline-offset:2px}
 /* header */
 .st-header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:16px;height:60px;padding:0 24px;background:var(--st-surface);border-bottom:1px solid var(--st-line)}
-.st-header__brand{font-weight:900;font-size:var(--st-fs-lg);letter-spacing:-.01em}
+.st-header__brand{font-weight:700;font-size:var(--st-fs-lg);letter-spacing:-.01em}
 .st-header__spacer{flex:1}
 /* status pill */
 .st-pill{display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 12px;border-radius:var(--st-r-pill);border:1px solid var(--st-line);background:var(--st-surface-2);font-size:var(--st-fs-sm);font-weight:500;color:var(--st-ink-soft);font-variant-numeric:tabular-nums}
@@ -379,7 +379,7 @@ a{color:var(--st-accent-text);text-decoration:none}a:hover{text-decoration:under
 .metric-card{padding:16px 20px}
 .st-metric{display:flex;flex-direction:column;gap:10px}
 .st-metric__label{display:flex;align-items:center;gap:8px;font-size:var(--st-fs-sm);font-weight:500;color:var(--st-ink-muted)}
-.st-metric__value{font-weight:900;font-size:var(--st-fs-stat);line-height:1;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.st-metric__value{font-weight:700;font-size:var(--st-fs-stat);line-height:1;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
 .st-metric__value small{font-size:var(--st-fs-md);font-weight:500;color:var(--st-ink-muted);margin-left:4px}
 .st-metric__sub{font-size:var(--st-fs-xs);color:var(--st-ink-muted);font-variant-numeric:tabular-nums}
 /* table */
@@ -398,7 +398,7 @@ a{color:var(--st-accent-text);text-decoration:none}a:hover{text-decoration:under
 /* buttons */
 .st-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:42px;padding:0 18px;border-radius:var(--st-r-md);border:0;font:700 var(--st-fs-md)/1 var(--st-font);cursor:pointer;transition:background var(--st-dur),transform 120ms;text-decoration:none}
 .st-btn:active{transform:translateY(1px)}
-.st-btn--primary{background:var(--st-accent);color:var(--st-accent-ink);box-shadow:0 6px 16px rgba(16,185,129,.24),inset 0 1px 0 rgba(255,255,255,.18)}
+.st-btn--primary{background:var(--st-accent);color:var(--st-accent-ink);box-shadow:0 6px 16px rgba(139,124,246,.32),inset 0 1px 0 rgba(255,255,255,.18)}
 .st-btn--primary:hover{background:var(--st-accent-hover)}
 /* form */
 .st-input{height:44px;padding:0 14px;border-radius:var(--st-r-md);border:1.5px solid var(--st-line);background:var(--st-surface);color:var(--st-ink);font:400 var(--st-fs-md) var(--st-font)}
@@ -442,7 +442,7 @@ textarea.st-input{height:auto;min-height:48px;padding:10px 14px;resize:vertical;
 .about p{font-size:var(--st-fs-md);color:var(--st-ink-soft);line-height:1.55;margin:0 0 8px}
 .about ul.ep{margin:0;padding:0;list-style:none}
 .about ul.ep li{font-size:var(--st-fs-md);margin:6px 0;color:var(--st-ink-soft)}
-code{background:var(--st-code-bg);border:1px solid var(--st-line);padding:1px 6px;border-radius:6px;font:400 .9em var(--st-font-mono);color:#9ecbff}
+code{background:var(--st-code-bg);border:1px solid var(--st-line);padding:1px 6px;border-radius:6px;font:400 .9em var(--st-font-mono);color:#a99cff}
 pre.code{background:var(--st-code-bg);border:1px solid var(--st-line);border-radius:var(--st-r-md);padding:14px;overflow-x:auto;font:400 13px/1.6 var(--st-font-mono);color:var(--st-code-ink);margin:0}
 @media(max-width:760px){.about-cols{grid-template-columns:1fr}.monitor{padding:16px}.st-header{padding:0 16px}.metrics{grid-template-columns:1fr}}
 </style></head><body>
@@ -651,7 +651,7 @@ function seqHTML(j){
 function renderJobs(jobs){
   const el=$('jobs');
   if(!jobs.length){ el.innerHTML='<p class="muted">none yet</p>'; return; }
-  el.innerHTML = '<table class="st-table"><tr><th></th><th>job</th><th>prompt</th><th>status</th><th>secs</th></tr>'+
+  el.innerHTML = '<table class="st-table"><tr><th></th><th>job</th><th>prompt</th><th>secs</th></tr>'+
     jobs.map(j=>{
       const dlHref = `/v1/images/jobs/${j.id}/download`;
       const img = (j.result_b64&&j.result_b64[0]) ? `<img class="thumb" src="data:image/png;base64,${j.result_b64[0]}" onclick="openLightbox(this.src,'${dlHref}')" title="click to enlarge">` : '<div class="thumb"></div>';
@@ -660,7 +660,7 @@ function renderJobs(jobs){
       const prog = (j.status==='running') ? seqHTML(j) : '';
       const err = j.error ? `<div class="err">${j.error.replace(/</g,'&lt;')}</div>` : '';
       const dl = (j.result_b64&&j.result_b64[0]) ? `<a class="dl" href="${dlHref}">↓ download</a>` : '';
-      return `<tr><td>${img}</td><td class="muted">${j.id.slice(0,8)}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${prog}${err}${dl}</td><td><span class="status ${j.status}">${j.status}</span></td><td>${live}</td></tr>`;
+      return `<tr><td>${img}</td><td class="muted">${j.id.slice(0,8)}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${prog}${err}${dl}</td><td>${live}</td></tr>`;
     }).join('')+'</table>';
 }
 function renderMemory(e){

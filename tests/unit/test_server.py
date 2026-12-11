@@ -113,7 +113,7 @@ def test_dashboard_renders(client):
     assert ">About<" in r.text              # the about tab (renamed)
     assert "Pinned in VRAM" in r.text       # the memory metric card
     assert "/v1/images/generations" in r.text
-    assert "outfit-latin-wght.woff2" in r.text  # self-hosted font
+    assert "space-grotesk-latin-wght.woff2" in r.text  # self-hosted font
 
 
 def test_engine_endpoint(client):
