@@ -48,6 +48,14 @@ def _pick(prompt: str, options: list[str], default: int) -> int:
         print("  invalid choice", file=sys.stderr)
 
 
+def _port_in_use(port: int, host: str = "0.0.0.0") -> bool:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.5)
+        return s.connect_ex((host, port)) == 0
+
+
 def cmd_check(catalog) -> int:
     hw = detect_hardware()
     print("── Hardware ───────────────────────────────────────────────")
@@ -147,8 +155,35 @@ def cmd_setup(args, catalog) -> int:
     # launch
     if args.no_launch:
         return 0
+
+    # interface + port (prompted: the default port may be taken — e.g. strata
+    # on 8080 — and local-only users want 127.0.0.1)
+    if args.host:
+        host = args.host
+    elif args.yes:
+        host = "0.0.0.0"
+    else:
+        host = _ask("\nBind interface [0.0.0.0 = all, 127.0.0.1 = local only]", "0.0.0.0")
+    if args.port:
+        port = args.port
+    elif args.yes:
+        port = 8080
+    else:
+        while True:
+            val = _ask("Port", "8080")
+            try:
+                port = int(val)
+                if 1 <= port <= 65535:
+                    break
+            except ValueError:
+                pass
+            print(f"  invalid port {val!r}", file=sys.stderr)
+        if _port_in_use(port):
+            print(f"  ⚠ port {port} is already in use — the server will fail to bind", file=sys.stderr)
+
     cmd = [
         sys.executable, "-m", "qi.server", "--model-dir", str(target),
+        "--host", host, "--port", str(port),
     ]
     if gpu_idx is not None:
         cmd += ["--gpu", str(gpu_idx)]
@@ -157,8 +192,6 @@ def cmd_setup(args, catalog) -> int:
     vram_budget = max(1.0, gpu_free * HEADROOM)
     ram_budget = max(2.0, ram_free * HEADROOM)
     cmd += ["--vram-budget-gb", f"{vram_budget:.2f}", "--ram-budget-gb", f"{ram_budget:.2f}"]
-    if args.port:
-        cmd += ["--port", str(args.port)]
     print(f"── Launch ── {' '.join(cmd)}")
     if not args.yes and _ask("Launch now?", "y").lower() not in ("y", "yes", ""):
         print(f"launch manually: {' '.join(cmd)}")
@@ -173,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", help="catalog model id (default: recommended)")
     p.add_argument("--quant", help="quantization file (default: recommended)")
     p.add_argument("--gpu", type=int, help="CUDA device index (default: most free)")
+    p.add_argument("--host", help="bind interface (default: 0.0.0.0)")
     p.add_argument("--port", type=int, help="server port (default: 8080)")
     p.add_argument("--no-launch", action="store_true", help="download only, do not launch")
     args = p.parse_args(argv)
