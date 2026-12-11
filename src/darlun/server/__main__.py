@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--steps", type=int, default=None, help="default denoise steps")
     parser.add_argument("--cfg-scale", type=float, default=None, help="default true-CFG scale")
     parser.add_argument("--negative-prompt", default=None, help="default negative prompt (a single space enables true CFG)")
+    parser.add_argument("--max-size", type=int, default=1024, help="max output dimension in px (decode memory scales with resolution^2)")
     parser.add_argument("--log-level", default="info")
     args = parser.parse_args(argv)
 
@@ -106,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
         defaults["default_negative_prompt"] = args.negative_prompt
     app = create_app(pipeline, model_name=args.model_dir.name, family=family,
                      system_info=_system_info, model_dir=args.model_dir,
-                     active_gpu=args.gpu, **defaults)
+                     active_gpu=args.gpu, max_dimension=args.max_size, **defaults)
 
     import uvicorn
 

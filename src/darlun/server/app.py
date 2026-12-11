@@ -47,19 +47,19 @@ def _parse_size(size: str | None, default: int = 1024) -> tuple[int, int]:
     return d, d
 
 
-# max output dimension: the VAE decodes full-res (no tiling) and the decoder's
-# activation memory scales with resolution squared, so we cap at 1024px — the
-# standard size for a ≤8 GB card. Larger requests are rejected up front.
-MAX_DIMENSION = 1024
+# Default max output dimension (px). 1024 is the small-GPU-friendly default;
+# decode memory scales with resolution squared, so a bigger card can raise it
+# via --max-size. Requests beyond the ceiling are rejected up front.
+DEFAULT_MAX_DIMENSION = 1024
 
 
-def _validate_size(size: str | None) -> None:
-    """Reject sizes larger than MAX_DIMENSION with a clear message."""
+def _validate_size(size: str | None, max_dimension: int) -> None:
+    """Reject sizes larger than ``max_dimension`` with a clear message."""
     h, w = _parse_size(size)
-    if h > MAX_DIMENSION or w > MAX_DIMENSION:
+    if h > max_dimension or w > max_dimension:
         raise ValueError(
-            f"size {w}x{h} exceeds the {MAX_DIMENSION}px limit "
-            f"(max {MAX_DIMENSION}x{MAX_DIMENSION}); the VAE decodes full-res"
+            f"size {w}x{h} exceeds the {max_dimension}px limit "
+            f"(max {max_dimension}x{max_dimension}); raise --max-size to allow it"
         )
 
 
@@ -100,7 +100,8 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
                default_cfg: float = 1.0, family: str = "qwen_image21",
                system_info: Any = None, model_dir: Any = None,
                active_gpu: int | None = None,
-               default_negative_prompt: str | None = None) -> Any:
+               default_negative_prompt: str | None = None,
+               max_dimension: int = DEFAULT_MAX_DIMENSION) -> Any:
     """Build the FastAPI app around a loaded pipeline.
 
     ``system_info``: optional zero-arg callable returning a dict of GPU/RAM
@@ -270,7 +271,7 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
     @app.post("/v1/images/generations")
     def images_generations(req: GenRequest):
         try:
-            _validate_size(req.size)
+            _validate_size(req.size, max_dimension)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         job = manager.wait_sync("generation", req.model_dump(exclude_none=True), timeout=1800)
@@ -285,7 +286,7 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
     @app.post("/v1/images/jobs", status_code=202)
     def submit_job(req: GenRequest):
         try:
-            _validate_size(req.size)
+            _validate_size(req.size, max_dimension)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         job = manager.submit("generation", req.model_dump(exclude_none=True))

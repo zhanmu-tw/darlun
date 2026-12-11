@@ -89,6 +89,19 @@ def test_size_cap_rejects_over_1024(client):
     assert ok.status_code == 200
 
 
+def test_size_cap_is_configurable():
+    """A bigger card can raise the ceiling (default is the 4-8 GB-friendly 1024)."""
+    from fastapi.testclient import TestClient
+
+    app = create_app(StubPipeline(), "m", family="qwen_image21", max_dimension=2048)
+    c = TestClient(app)
+    ok = c.post("/v1/images/generations", json={"prompt": "big", "size": "2048x2048"})
+    assert ok.status_code == 200
+    over = c.post("/v1/images/generations", json={"prompt": "huge", "size": "4096x4096"})
+    assert over.status_code == 400
+    assert "2048" in over.json()["detail"]
+
+
 def test_async_jobs_flow(client):
     c, _ = client
     r = c.post("/v1/images/jobs", json={"prompt": "a dog", "size": "8x8"})

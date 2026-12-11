@@ -213,6 +213,39 @@ class DarlunQwenImage21Pipeline:
         return free < 3_000_000_000
 
     @staticmethod
+    def _estimate_full_res_peak(height: int, width: int) -> int:
+        """Rough peak activation of a full-res VAE decode, in bytes.
+
+        The Wan-family decoder's biggest stage is roughly (H/2 x W/2 x 1152)
+        in bf16; double it to cover the in-flight sibling buffers. ~1.2 GB at
+        1024², ~4.8 GB at 2048², ~19 GB at 4096².
+        """
+        return (height // 2) * (width // 2) * 1152 * 2 * 2
+
+    def _full_res_decode_fits(self, height: int, width: int) -> bool:
+        """Whether a full-res decode at (height, width) fits in free VRAM.
+        On CPU there is no OOM concern, so always full-res."""
+        if self.device.type != "cuda":
+            return True
+        free, _ = torch.cuda.mem_get_info(self.device)
+        return free > self._estimate_full_res_peak(height, width) + 512 * 2**20
+
+    def _decode_adaptive(self, latents: torch.Tensor) -> torch.Tensor:
+        """Decode full-res when it fits, otherwise tile (small GPU / large
+        image). Tiling is a memory fallback, not the default, so the common
+        case stays seam-free."""
+        vae_scale = self.vae.spatial_compression_ratio
+        height = latents.shape[-2] * vae_scale
+        width = latents.shape[-1] * vae_scale
+        if self._full_res_decode_fits(height, width):
+            return self.vae.decode(latents)
+        self.vae.enable_tiling()
+        try:
+            return self.vae.decode(latents)
+        finally:
+            self.vae.disable_tiling()
+
+    @staticmethod
     def _log_vram(tag: str):
         if torch.cuda.is_available():
             logger.info(
@@ -415,14 +448,14 @@ class DarlunQwenImage21Pipeline:
             torch.tensor(self.vae.latents_std).view(1, z_dim, 1, 1, 1).to(latents.device, latents.dtype)
         )
         latents = latents * std + mean
-        # full-res VAE decode (no tiling). Only offload the pin set when VRAM is
-        # tight (co-tenant); otherwise decode in place and skip the offload/
-        # reload round-trip (which just adds latency on a card with headroom).
+        # Decode: full-res when it fits (seam-free), tiled as a memory fallback.
+        # Offload the pin set only when VRAM is tight (co-tenant); otherwise
+        # decode in place and skip the offload/reload round-trip.
         offload = self._needs_offload_for_decode()
         if offload:
             self._offload_transformer()
         try:
-            image = self.vae.decode(latents)[:, :, 0]
+            image = self._decode_adaptive(latents)[:, :, 0]
         finally:
             if offload:
                 try:

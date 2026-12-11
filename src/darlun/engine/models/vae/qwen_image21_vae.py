@@ -874,18 +874,23 @@ class QwenImage21VAE(nn.Module):
 
     def blend_v(self, a: torch.Tensor, b: torch.Tensor, blend_extent: int) -> torch.Tensor:
         blend_extent = min(a.shape[-2], b.shape[-2], blend_extent)
-        for y in range(blend_extent):
-            b[:, :, :, y, :] = a[:, :, :, -blend_extent + y, :] * (1 - y / blend_extent) + b[:, :, :, y, :] * (
-                y / blend_extent
-            )
+        # cosine crossfade over the blend band: zero slope at both ends hides the
+        # tile seam far better than diffusers' linear ramp (and it is vectorised,
+        # so no per-row Python loop)
+        t = torch.linspace(0, 1, blend_extent, device=a.device)
+        w = (0.5 - 0.5 * torch.cos(t * torch.pi)).to(dtype=a.dtype).view(1, 1, 1, blend_extent, 1)
+        b[:, :, :, :blend_extent, :] = (
+            a[:, :, :, -blend_extent:, :] * (1 - w) + b[:, :, :, :blend_extent, :] * w
+        )
         return b
 
     def blend_h(self, a: torch.Tensor, b: torch.Tensor, blend_extent: int) -> torch.Tensor:
         blend_extent = min(a.shape[-1], b.shape[-1], blend_extent)
-        for x in range(blend_extent):
-            b[:, :, :, :, x] = a[:, :, :, :, -blend_extent + x] * (1 - x / blend_extent) + b[:, :, :, :, x] * (
-                x / blend_extent
-            )
+        t = torch.linspace(0, 1, blend_extent, device=a.device)
+        w = (0.5 - 0.5 * torch.cos(t * torch.pi)).to(dtype=a.dtype).view(1, 1, 1, 1, blend_extent)
+        b[:, :, :, :, :blend_extent] = (
+            a[:, :, :, :, -blend_extent:] * (1 - w) + b[:, :, :, :, :blend_extent] * w
+        )
         return b
 
     def tiled_decode(self, z: torch.Tensor) -> torch.Tensor:
