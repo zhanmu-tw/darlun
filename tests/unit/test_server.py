@@ -99,6 +99,13 @@ def test_dashboard_renders(client):
     assert "Generate" in html             # the submit form
 
 
+def test_root_redirects_to_dashboard(client):
+    c, _ = client
+    r = c.get("/", follow_redirects=False)
+    assert r.status_code in (307, 302)
+    assert r.headers["location"] == "/dashboard"
+
+
 def test_system_endpoint_and_jobs_list(client):
     c, _ = client
     sys = c.get("/v1/system").json()

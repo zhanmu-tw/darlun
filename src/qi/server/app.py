@@ -117,6 +117,18 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
     app = FastAPI(title="QI Engine", version="0.1.0")
     app.state.manager = manager
 
+    @app.get("/")
+    def root():
+        from fastapi.responses import RedirectResponse
+
+        return RedirectResponse("/dashboard")
+
+    @app.get("/favicon.ico")
+    def favicon():
+        from fastapi.responses import Response
+
+        return Response(status_code=204)
+
     @app.get("/health")
     def health():
         return {
