@@ -522,7 +522,7 @@ pre.code{background:var(--qi-code-bg);border:1px solid var(--qi-line);border-rad
     <div class="gen-bar">
       <input class="qi-input" id="size" placeholder="1024">
       <span class="spacer"></span>
-      <button class="qi-btn st-btn--primary" type="submit">Generate</button>
+      <button class="qi-btn qi-btn--primary" type="submit">Generate</button>
     </div>
   </form>
 
@@ -587,7 +587,7 @@ curl http://HOST:8081/v1/images/jobs/JOB_ID/download -o cat.png</pre>
 <div class="lb" id="lightbox" onclick="closeLightbox()">
   <img id="lightbox-img" alt="">
   <div class="lbmeta">
-    <a class="qi-btn st-btn--primary" id="lightbox-dl" href="#">↓ download</a>
+    <a class="qi-btn qi-btn--primary" id="lightbox-dl" href="#">↓ download</a>
   </div>
 </div>
 <script>
