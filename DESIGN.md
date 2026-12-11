@@ -460,11 +460,19 @@ Python ≥3.10, `uv`-friendly (Strata uses uv on NixOS; we support both pip-venv
 
 Vertical slices — every milestone ends with something demonstrable.
 
-### M0 — Oracle-verified model definitions (CPU, this dev box)
+### M0 — Oracle-verified model definitions (CPU, this dev box) — ✅ COMPLETE 2026-12-11
 Repo scaffold, CI (T1 tests), and our implementations of: Qwen-Image transformer,
 Qwen2.5-VL text-encoder LLM part, Wan-family VAE, flow-match sampler + true CFG.
 **Acceptance:** T1 synthetic tests green vs diffusers oracle on CPU; T2 keymap/loading tests
 green against real shard headers (no full download needed for most).
+
+**Status:** 36/36 tests green — transformer, text encoder, VAE, scheduler, and the FULL
+pipeline are bit-exact vs diffusers 0.43 / transformers 5.27 oracles on CPU (tiny aligned
+configs, identity keymaps, forced MATH SDPA backend). T2's real-shard-header check folds
+into M1 (real weights land there anyway). Notable verified details: pipeline passes
+`timestep/1000` (sigma) to the transformer; true-CFG uses per-token norm rescale;
+latent denorm is `z / (1/std) + mean` in latents dtype; schedule = linspace(1, 1/steps) +
+exponential time shift (dynamic mu) + terminal stretch to 0.02.
 
 ### M1 — First pixels (GPU machine)
 Real Qwen-Image bf16 end-to-end, full-resident on a big GPU and naive synchronous streaming

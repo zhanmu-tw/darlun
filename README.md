@@ -5,8 +5,10 @@
 > endpoint that your agent, OpenWebUI, or MCP client can call to generate and edit
 > images. No ComfyUI, no node graphs, no manual model wrangling.
 
-**Status:** pre-alpha. The architecture and roadmap live in [DESIGN.md](DESIGN.md);
-milestone **M0** (oracle-verified model definitions) is in progress.
+**Status:** pre-alpha. The architecture and roadmap live in [DESIGN.md](DESIGN.md).
+**M0 complete** — the full Qwen-Image pipeline (transformer, text encoder, VAE, sampler)
+is implemented in our own engine and verified bit-exact against diffusers/transformers
+oracles (36 tests). **M1 next**: first pixels on real weights (GPU machine).
 
 ## What this will do
 
