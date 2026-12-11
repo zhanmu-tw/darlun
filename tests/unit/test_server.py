@@ -29,6 +29,15 @@ class StubPipeline:
     def __init__(self):
         self.calls = []
 
+    def memory_report(self):
+        return {
+            "vram_allocated_bytes": 0, "pinned_blocks": 3, "total_blocks": 32,
+            "pinned_bytes": 1_500_000_000, "resident_bytes": 500_000_000,
+            "streamed_bytes": 12_000_000_000, "ram_cache_bytes": 4_000_000_000,
+            "ram_cache_budget": 8_000_000_000, "ram_hits": 100, "ram_misses": 5,
+            "bytes_read": 7_000_000_000,
+        }
+
     def generate(self, prompt, *, height, width, num_inference_steps,
                  true_cfg_scale, negative_prompt, seed, output_type, progress_cb=None):
         self.calls.append(dict(prompt=prompt, height=height, width=width,
