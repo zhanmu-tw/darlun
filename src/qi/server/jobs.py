@@ -7,12 +7,15 @@ progress lands with the M2 scheduler hooks.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+logger = logging.getLogger("qi.server.jobs")
 
 
 @dataclass
@@ -65,9 +68,10 @@ class JobManager:
             try:
                 job.result_b64 = self._run_fn(kind, params)
                 job.status = "succeeded"
-            except Exception as exc:  # surfaced via the job API
+            except Exception as exc:  # surfaced via the job API AND the log
                 job.status = "failed"
                 job.error = f"{type(exc).__name__}: {exc}"
+                logger.exception("job %s (%s) failed", job.id, kind)
             finally:
                 job.finished = time.time()
 

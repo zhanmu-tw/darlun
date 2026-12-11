@@ -8,6 +8,7 @@ model list, health, dashboard.
 from __future__ import annotations
 
 import base64
+import json
 import io
 import time
 
@@ -132,3 +133,36 @@ def test_system_endpoint_uses_provider():
 def test_unknown_job_404(client):
     c, _ = client
     assert c.get("/v1/images/jobs/nope").status_code == 404
+
+
+def test_failed_job_surfaces_error():
+    from fastapi.testclient import TestClient
+
+    class FailPipeline:
+        family = "qwen_image21"
+
+        def generate(self, prompt, **kwargs):
+            raise RuntimeError("boom: cuda out of memory")
+
+    app = create_app(FailPipeline(), "m", family="qwen_image21")
+    c = TestClient(app)
+    job_id = c.post("/v1/images/jobs", json={"prompt": "x"}).json()["job_id"]
+    for _ in range(200):
+        st = c.get(f"/v1/images/jobs/{job_id}").json()
+        if st["status"] == "failed":
+            break
+        time.sleep(0.02)
+    assert st["status"] == "failed"
+    assert "boom: cuda out of memory" in st["error"]
+
+
+def test_dashboard_stream_sse(client):
+    c, _ = client
+    with c.stream("GET", "/dashboard/stream") as resp:
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers["content-type"]
+        first = next(resp.iter_text())
+        assert "event: state" in first
+        # the state payload carries all three datasets the dashboard needs
+        data = json.loads(first.split("data: ", 1)[1].split("\n")[0])
+        assert {"health", "system", "jobs"} <= set(data)

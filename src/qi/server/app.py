@@ -131,6 +131,26 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
 
     @app.get("/health")
     def health():
+        return _health()
+
+    @app.get("/dashboard/stream")
+    async def dashboard_stream():
+        """Single SSE stream of {health, system, jobs} — the dashboard opens
+        one connection instead of polling three endpoints (which spammed logs)."""
+
+        async def gen():
+            while True:
+                state = {
+                    "health": _health(),
+                    "system": _system_report(),
+                    "jobs": [j.to_dict(include_result=True) for j in manager.recent(20)],
+                }
+                yield f"event: state\ndata: {json.dumps(state)}\n\n"
+                await asyncio.sleep(2.0)
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
+
+    def _health():
         return {
             "status": "ok",
             "model": model_name,
@@ -224,6 +244,7 @@ th,td{text-align:left;padding:.45rem .5rem;border-bottom:1px solid var(--line)}
 th{color:var(--dim);font-weight:500;font-size:.75rem;text-transform:uppercase}
 .thumb{width:56px;height:56px;object-fit:cover;border-radius:.3rem;background:#000}
 .status{display:inline-block;padding:.1rem .45rem;border-radius:.9rem;font-size:.72rem}
+.err{color:#ff9b9b;font-size:.72rem;margin-top:.2rem;word-break:break-word}
 .status.succeeded{background:#12391f;color:#7ee2a0}.status.running{background:#12394d;color:#7ecfee}
 .status.failed{background:#3d1519;color:#ff9b9b}.status.queued{background:#262c36;color:#9aa6b2}
 form{display:flex;gap:.5rem;margin-bottom:1rem}form input{flex:1;background:#0a0d12;border:1px solid var(--line);color:var(--txt);padding:.5rem .7rem;border-radius:.35rem}
@@ -241,19 +262,10 @@ form button{background:var(--acc);border:0;color:#fff;padding:.5rem 1rem;border-
     <h2>Recent</h2><div id="jobs"><p style="color:var(--dim)">loading…</p></div></div>
 </div>
 <script>
-async function tick(){
-  try{
-    const [h, s, j] = await Promise.all([
-      fetch('/health').then(r=>r.json()),
-      fetch('/v1/system').then(r=>r.json()),
-      fetch('/v1/images/jobs?limit=20').then(r=>r.json()),
-    ]);
-    document.getElementById('model').textContent = h.model+' · '+h.family;
-    document.getElementById('status').textContent = h.status;
-    document.getElementById('status').className = 'status succeeded';
-    renderGauges(s);
-    renderJobs(j.jobs||[]);
-  }catch(e){ document.getElementById('status').textContent='offline'; document.getElementById('status').className='status failed'; }
+function renderHeader(h){
+  document.getElementById('model').textContent = h.model+' · '+h.family;
+  document.getElementById('status').textContent = h.status;
+  document.getElementById('status').className = 'status succeeded';
 }
 function renderGauges(s){
   const g=document.getElementById('gpus'); g.innerHTML='';
@@ -274,7 +286,8 @@ function renderJobs(jobs){
     jobs.map(j=>{
       const img = (j.result_b64&&j.result_b64[0]) ? `<img class="thumb" src="data:image/png;base64,${j.result_b64[0]}">` : '<div class="thumb"></div>';
       const secs = (j.started&&j.finished) ? (j.finished-j.started).toFixed(1) : '—';
-      return `<tr><td>${img}</td><td>${j.id}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}</td><td><span class="status ${j.status}">${j.status}</span></td><td>${secs}</td></tr>`;
+      const err = j.error ? `<div class="err">${j.error.replace(/</g,'&lt;')}</div>` : '';
+      return `<tr><td>${img}</td><td>${j.id}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${err}</td><td><span class="status ${j.status}">${j.status}</span></td><td>${secs}</td></tr>`;
     }).join('')+'</table>';
 }
 document.getElementById('genform').onsubmit = async (e)=>{
@@ -283,7 +296,15 @@ document.getElementById('genform').onsubmit = async (e)=>{
   const size = document.getElementById('size').value.trim();
   if(size) body.size = size;
   const r = await fetch('/v1/images/jobs',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
-  if(r.ok){ document.getElementById('prompt').value=''; tick(); } else alert('submit failed: '+r.status);
+  if(r.ok){ document.getElementById('prompt').value=''; } else alert('submit failed: '+r.status);
 };
-tick(); setInterval(tick, 2500);
+// one SSE connection instead of polling /health + /v1/system + /v1/images/jobs
+const es = new EventSource('/dashboard/stream');
+es.addEventListener('state', (e)=>{
+  const s = JSON.parse(e.data);
+  renderHeader(s.health);
+  renderGauges(s.system);
+  renderJobs(s.jobs||[]);
+});
+es.onerror = ()=>{ document.getElementById('status').textContent='offline'; document.getElementById('status').className='status failed'; };
 </script></body></html>"""
