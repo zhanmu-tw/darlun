@@ -27,16 +27,33 @@ MemFree — warming the 17.5 GB bf16 TE would swap and harm strata.
   encoder (strata-safe: no extra RAM, no touching strata). RISK: shifts cost to
   per-generation CPU dequant; must measure, not assume.
 
-## Q8_0 text encoder (opt-in `--te-quant q8`)
+## Q8_0 text encoder (opt-in `--te-quant q8`) — NEGATIVE on this box
 
-- bf16 TE 17.53 GB → **10.48 GB** Q8 (embed_tokens + lm_head kept lossless;
-  lm_head/visual are dropped by the converter since the TE never loads them →
-  the *streamed* used set is smaller still).
-- Converter is streaming (one tensor live) → safe on the RAM-bound box.
-- Two configs to measure: (A) packed streamed from NVMe + CPU dequant (warm
-  skipped at ram-budget 18.5); (B) packed warmed into owned RAM (9 GB fits where
-  17.5 didn't) + CPU dequant. Winner = whichever clears the ~8.5s bf16 floor
-  without a perceptible image change (`tools/bench_ab`).
+- bf16 TE 17.53 GB → 10.48 GB Q8 file; *streamed used set* 15.14 → 8.63 GB
+  (embed_tokens kept lossless; lm_head/visual dropped by the converter).
+- Measured encode with `--te-quant q8`: **11.58s — SLOWER than bf16 (~8.5s).**
+  Why: each generation `GgufSeeker.get()` does packed `np.copy` → H2D → GPU
+  dequant → cast, per tensor × ~398 tensors. That per-tensor overhead (~6.8s)
+  exceeds the ~3.7s of NVMe bytes saved, and peak VRAM rose 22.99 → 23.35 GB
+  (tight on 24 GB). Warming the packed bytes needs ~8.6 GB owned RAM vs ~5.6 GB
+  free → swap/strata risk, not available.
+- Verdict: keep the code (isolated, tested, opt-in, default unaffected) but it
+  is **not** faster here and is not recommended. It could only win on a box that
+  is NVMe-bound *and* has no faster warm path *and* cheaper dequant — not owl.
+
+## Where this leaves us (co-tenant, strata holds ~36 GB)
+
+| phase | time | state |
+|---|---|---|
+| encode | ~8.5s | NVMe floor — TE can't stay resident; Q8 didn't beat it |
+| denoise| ~6.3s | 3090 compute roofline — GEMM-bound, compile can't help |
+| decode | ~0.7s | solved (VAE `--compile`) |
+| total  | **~15.5s** | from 18.2s eager baseline |
+
+Both remaining phases are at physical floors **given the hard constraint**
+(don't touch strata / don't over-commit RAM). Further gains require strata
+freeing RAM (encode) or sub-8-bit GEMM / fewer steps / lower res (denoise).
+
 
 ## Parked / rejected
 - Turn swap off: cannot speed generation and risks OOM-killing strata (5.4 GB
