@@ -62,10 +62,27 @@ class GenRequest(BaseModel):
 
 
 def create_app(pipeline, model_name: str, *, default_steps: int = 40,
-               default_cfg: float = 1.0, family: str = "qwen_image21") -> Any:
-    """Build the FastAPI app around a loaded pipeline."""
+               default_cfg: float = 1.0, family: str = "qwen_image21",
+               system_info: Any = None) -> Any:
+    """Build the FastAPI app around a loaded pipeline.
+
+    ``system_info``: optional zero-arg callable returning a dict of GPU/RAM
+    metrics (e.g. ``qi.setup.detect_hardware``) for ``/v1/system`` + dashboard.
+    """
     from fastapi import FastAPI, HTTPException
     from fastapi.responses import StreamingResponse
+
+    def _system_report():
+        if system_info is None:
+            return {"gpus": [], "ram_total_gb": 0.0, "ram_free_gb": 0.0}
+        hw = system_info()
+        if hasattr(hw, "gpus"):  # Hardware dataclass
+            return {
+                "gpus": [{"index": g.index, "name": g.name, "total_gb": g.total_gb, "free_gb": g.free_gb}
+                         for g in hw.gpus],
+                "ram_total_gb": hw.ram_total_gb, "ram_free_gb": hw.ram_free_gb,
+            }
+        return hw
 
     def _generate(kind: str, params: dict) -> list[str]:
         height, width = _parse_size(params.get("size"))
@@ -113,6 +130,14 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
     @app.get("/v1/models")
     def models():
         return {"object": "list", "data": [{"id": model_name, "object": "model", "owned_by": "qi-engine"}]}
+
+    @app.get("/v1/system")
+    def system():
+        return _system_report()
+
+    @app.get("/v1/images/jobs")
+    def list_jobs(limit: int = 20):
+        return {"jobs": [j.to_dict(include_result=True) for j in manager.recent(limit)]}
 
     @app.post("/v1/images/generations")
     def images_generations(req: GenRequest):
@@ -163,26 +188,90 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
 
     @app.get("/dashboard")
     def dashboard():
-        jobs = manager.recent(10)
-        rows = "".join(
-            f"<tr><td>{j.id}</td><td>{j.status}</td><td>{str(j.params.get('prompt', ''))[:40]}</td>"
-            f"<td>{(j.finished - j.started) if j.started and j.finished else '-'}</td></tr>"
-            for j in jobs
-        )
-        return HTML_PAGE.replace("__MODEL__", model_name).replace("__ROWS__", rows or "<tr><td colspan=4>none yet</td></tr>")
+        return HTML_PAGE.replace("__MODEL__", model_name).replace("__FAMILY__", family)
 
     return app
 
 
 HTML_PAGE = """<!doctype html>
-<html><head><title>QI Engine</title><style>
-body{font-family:system-ui;margin:2rem;background:#111;color:#eee}
-table{border-collapse:collapse;width:100%}td,th{border:1px solid #333;padding:.4rem .6rem;text-align:left}
-.badge{padding:.1rem .5rem;border-radius:.3rem;background:#2a2}
-h1{font-weight:600}small{color:#888}
+<html><head><meta charset="utf-8"><title>QI Engine</title><style>
+:root{--bg:#0e1116;--panel:#171c24;--line:#262d38;--txt:#dbe2ea;--dim:#7c8794;--acc:#4da3ff}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--txt)}
+header{padding:1rem 1.5rem;border-bottom:1px solid var(--line);display:flex;align-items:baseline;gap:.75rem}
+header h1{font-size:1.1rem;margin:0;font-weight:600}header small{color:var(--dim)}
+.wrap{display:grid;grid-template-columns:320px 1fr;gap:1rem;padding:1.5rem}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:.5rem;padding:1rem}
+.panel h2{font-size:.8rem;margin:0 0 .75rem;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
+.bar{height:.65rem;background:#0a0d12;border-radius:.3rem;overflow:hidden;margin:.35rem 0 .6rem}
+.bar>i{display:block;height:100%;background:var(--acc);width:0;transition:width .5s}
+.metric{font-size:.85rem;display:flex;justify-content:space-between;color:var(--dim)}
+.metric b{color:var(--txt);font-weight:600}
+.gpu{padding:.4rem 0;border-bottom:1px dashed var(--line)}.gpu:last-child{border:0}
+table{width:100%;border-collapse:collapse;font-size:.85rem}
+th,td{text-align:left;padding:.45rem .5rem;border-bottom:1px solid var(--line)}
+th{color:var(--dim);font-weight:500;font-size:.75rem;text-transform:uppercase}
+.thumb{width:56px;height:56px;object-fit:cover;border-radius:.3rem;background:#000}
+.status{display:inline-block;padding:.1rem .45rem;border-radius:.9rem;font-size:.72rem}
+.status.succeeded{background:#12391f;color:#7ee2a0}.status.running{background:#12394d;color:#7ecfee}
+.status.failed{background:#3d1519;color:#ff9b9b}.status.queued{background:#262c36;color:#9aa6b2}
+form{display:flex;gap:.5rem;margin-bottom:1rem}form input{flex:1;background:#0a0d12;border:1px solid var(--line);color:var(--txt);padding:.5rem .7rem;border-radius:.35rem}
+form button{background:var(--acc);border:0;color:#fff;padding:.5rem 1rem;border-radius:.35rem;cursor:pointer;font-weight:600}
+@media(max-width:760px){.wrap{grid-template-columns:1fr}}
 </style></head><body>
-<h1>QI Engine <small>__MODEL__</small></h1>
-<p><span class="badge">live</span> <a href="/health" style="color:#6cf">/health</a> · <a href="/v1/models" style="color:#6cf">/v1/models</a> · auto-refreshes</p>
-<table><tr><th>job</th><th>status</th><th>prompt</th><th>secs</th></tr>__ROWS__</table>
-<script>setTimeout(()=>location.reload(),2000)</script>
-</body></html>"""
+<header><h1>QI Engine</h1><small id="model">__MODEL__ · __FAMILY__</small><small id="status" class="status">…</small></header>
+<div class="wrap">
+  <div class="panel" id="syspanel"><h2>Hardware</h2><div id="gpus"></div>
+    <h2 style="margin-top:1rem">RAM</h2><div class="bar"><i id="rambar"></i></div>
+    <div class="metric"><span>free</span><b id="ramtxt">…</b></div></div>
+  <div class="panel"><h2>Generate</h2>
+    <form id="genform"><input id="prompt" placeholder="prompt" value="a tiny orange cat on a windowsill">
+      <input id="size" placeholder="1024" style="max-width:6rem"><button>Generate</button></form>
+    <h2>Recent</h2><div id="jobs"><p style="color:var(--dim)">loading…</p></div></div>
+</div>
+<script>
+async function tick(){
+  try{
+    const [h, s, j] = await Promise.all([
+      fetch('/health').then(r=>r.json()),
+      fetch('/v1/system').then(r=>r.json()),
+      fetch('/v1/images/jobs?limit=20').then(r=>r.json()),
+    ]);
+    document.getElementById('model').textContent = h.model+' · '+h.family;
+    document.getElementById('status').textContent = h.status;
+    document.getElementById('status').className = 'status succeeded';
+    renderGauges(s);
+    renderJobs(j.jobs||[]);
+  }catch(e){ document.getElementById('status').textContent='offline'; document.getElementById('status').className='status failed'; }
+}
+function renderGauges(s){
+  const g=document.getElementById('gpus'); g.innerHTML='';
+  (s.gpus||[]).forEach(x=>{
+    const pct = x.total_gb ? 100*(x.total_gb-x.free_gb)/x.total_gb : 0;
+    g.insertAdjacentHTML('beforeend', `<div class="gpu"><div class="metric"><span>GPU ${x.index} · ${x.name}</span><b>${x.free_gb.toFixed(1)} GB free</b></div>
+      <div class="bar"><i style="width:${pct}%"></i></div><div class="metric"><span>used ${(x.total_gb-x.free_gb).toFixed(1)} / ${x.total_gb.toFixed(0)} GB</span></div></div>`);
+  });
+  if(!(s.gpus||[]).length) g.innerHTML='<p style="color:var(--dim)">no GPU</p>';
+  const rpct = s.ram_total_gb ? 100*(s.ram_total_gb-s.ram_free_gb)/s.ram_total_gb : 0;
+  document.getElementById('rambar').style.width = rpct+'%';
+  document.getElementById('ramtxt').textContent = `${s.ram_free_gb.toFixed(1)} / ${s.ram_total_gb.toFixed(0)} GB`;
+}
+function renderJobs(jobs){
+  const el=document.getElementById('jobs');
+  if(!jobs.length){ el.innerHTML='<p style="color:var(--dim)">none yet</p>'; return; }
+  el.innerHTML = '<table><tr><th></th><th>job</th><th>prompt</th><th>status</th><th>secs</th></tr>'+
+    jobs.map(j=>{
+      const img = (j.result_b64&&j.result_b64[0]) ? `<img class="thumb" src="data:image/png;base64,${j.result_b64[0]}">` : '<div class="thumb"></div>';
+      const secs = (j.started&&j.finished) ? (j.finished-j.started).toFixed(1) : '—';
+      return `<tr><td>${img}</td><td>${j.id}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}</td><td><span class="status ${j.status}">${j.status}</span></td><td>${secs}</td></tr>`;
+    }).join('')+'</table>';
+}
+document.getElementById('genform').onsubmit = async (e)=>{
+  e.preventDefault();
+  const body = {prompt: document.getElementById('prompt').value};
+  const size = document.getElementById('size').value.trim();
+  if(size) body.size = size;
+  const r = await fetch('/v1/images/jobs',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  if(r.ok){ document.getElementById('prompt').value=''; tick(); } else alert('submit failed: '+r.status);
+};
+tick(); setInterval(tick, 2500);
+</script></body></html>"""

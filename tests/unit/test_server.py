@@ -94,10 +94,31 @@ def test_job_events_sse(client):
 
 def test_dashboard_renders(client):
     c, _ = client
-    c.post("/v1/images/jobs", json={"prompt": "render me"})
-    time.sleep(0.1)
     html = c.get("/dashboard").text
-    assert "stub-model" in html and "render me" in html
+    assert "stub-model" in html          # header model label
+    assert "Generate" in html             # the submit form
+
+
+def test_system_endpoint_and_jobs_list(client):
+    c, _ = client
+    sys = c.get("/v1/system").json()
+    assert sys["gpus"] == []  # no system_info provider wired in the stub test
+    c.post("/v1/images/jobs", json={"prompt": "list me"})
+    time.sleep(0.1)
+    jobs = c.get("/v1/images/jobs?limit=5").json()["jobs"]
+    assert any(j["status"] in ("succeeded", "running") for j in jobs)
+    assert jobs[0]["params"]["prompt_preview"] == "list me"
+
+
+def test_system_endpoint_uses_provider():
+    from fastapi.testclient import TestClient
+
+    app = create_app(StubPipeline(), "m", family="qwen_image21",
+                     system_info=lambda: {"gpus": [{"index": 0, "name": "X", "total_gb": 24, "free_gb": 5}],
+                                          "ram_total_gb": 62, "ram_free_gb": 10})
+    c = TestClient(app)
+    sys = c.get("/v1/system").json()
+    assert sys["gpus"][0]["name"] == "X" and sys["ram_free_gb"] == 10
 
 
 def test_unknown_job_404(client):
