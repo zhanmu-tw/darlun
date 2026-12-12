@@ -449,6 +449,8 @@ class Flux3Transformer(nn.Module):
     ):
         super().__init__()
         self.inner_dim = num_attention_heads * attention_head_dim
+        self.in_channels = in_channels
+        self.cond_in_channels = cond_in_channels
         in_channels_per_mode = {"image": in_channels, "image_cond": cond_in_channels}
         modes = list(in_channels_per_mode.keys())
 
