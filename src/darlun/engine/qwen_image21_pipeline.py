@@ -36,6 +36,7 @@ import numpy as np
 import torch
 
 from darlun.engine.models.sampler.flow_match_euler import FlowMatchEulerSchedule
+from darlun.engine.prompt_cache import PromptEmbedCache
 
 logger = logging.getLogger("darlun.engine")
 
@@ -70,6 +71,11 @@ class DarlunQwenImage21Pipeline:
         self.schedule = schedule if schedule is not None else FlowMatchEulerSchedule()
         self.sample_sigmas = sample_sigmas
         self.device = torch.device(device)
+
+        # prompt conditioning is deterministic for a given prompt: cache it so a
+        # repeated prompt (the dominant workflow — iterate on seed/strength)
+        # skips the I/O-bound text-encoder encode entirely (bit-identical).
+        self._prompt_cache = PromptEmbedCache()
 
         # recipe constants derived from the processor (not hardcoded — they
         # track the processor's chat template, as diffusers does)
@@ -353,6 +359,16 @@ class DarlunQwenImage21Pipeline:
 
     def _encode_prompt(self, prompt: str, device: torch.device, dtype: torch.dtype):
         """Returns (prompt_embeds (B, L, H), mask (B, L) or None, image_pad_mask (B, L) bool)."""
+        # serve a repeat prompt from the cache (bit-identical to a fresh encode)
+        cached = self._prompt_cache.get(prompt)
+        if cached is not None:
+            embeds, mask, image_pad_mask = cached
+            return (
+                embeds.to(dtype=dtype, device=device),
+                None if mask is None else mask.to(device),
+                image_pad_mask.to(device),
+            )
+
         self._onload_text_encoder()
         # Qwen has no bos token: an empty string leaves the encoder nothing to read
         p = " " if not prompt else prompt
@@ -396,11 +412,19 @@ class DarlunQwenImage21Pipeline:
         if encoder_attention_mask.all():
             encoder_attention_mask = None
 
-        return (
+        result = (
             prompt_embeds.to(dtype=dtype, device=device),
             encoder_attention_mask,
             image_pad_mask.to(device),
         )
+        # store on CPU (embeds are ~KBs of tokens, not GBs of weights) so a
+        # repeated prompt never re-pays the encode or its NVMe read
+        self._prompt_cache.put(prompt, (
+            result[0].cpu(),
+            None if result[1] is None else result[1].cpu(),
+            result[2].cpu(),
+        ))
+        return result
 
     # -- main entry (T2I) -------------------------------------------------------
 

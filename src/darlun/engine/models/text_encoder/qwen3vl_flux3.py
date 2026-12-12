@@ -35,6 +35,7 @@ import math
 import torch
 
 from darlun.engine.models.text_encoder.qwen3vl import Qwen3VLTextEncoder
+from darlun.engine.prompt_cache import PromptEmbedCache
 
 # Indices of the text-encoder hidden layers whose states are stacked
 # (diffusers Flux3TextEncoderStep default).
@@ -66,6 +67,8 @@ class Flux3TextEncoder:
         self.out_layers = tuple(out_layers)
         self.pad_multiple = pad_multiple
         self.max_sequence_length = max_sequence_length
+        # repeat prompts skip the (streamed) encode entirely — deterministic
+        self._prompt_cache = PromptEmbedCache()
 
     @property
     def hidden_size(self) -> int:
@@ -116,5 +119,13 @@ class Flux3TextEncoder:
 
     @torch.no_grad()
     def encode_prompt(self, prompt: str) -> torch.Tensor:
-        """Returns prompt_embeds (1, S, joint_attention_dim)."""
-        return self._encode(prompt)
+        """Returns prompt_embeds (1, S, joint_attention_dim).
+
+        A repeat prompt is served from the cache (bit-identical; the caller's
+        ``.to(device, dtype)`` moves the CPU tensor back)."""
+        cached = self._prompt_cache.get(prompt)
+        if cached is not None:
+            return cached
+        embeds = self._encode(prompt)
+        self._prompt_cache.put(prompt, embeds.detach().cpu())
+        return embeds
