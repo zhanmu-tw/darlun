@@ -9,7 +9,10 @@ Invariants (same seed — placement/precision must not move numerics):
 1. Transformer vs diffusers ``Flux3Transformer2DModel``: bit-exact (bf16,
    QK-norms kept fp32 per diffusers ``_keep_in_fp32_modules``).
 2. VAE vs diffusers ``AutoencoderKLFlux2``: bit-exact encode + decode (fp32).
-3. Streaming transformer == resident transformer (bit-exact).
+3. Text encoder vs transformers ``Qwen3VLForConditionalGeneration``
+   (``output_hidden_states``, layers 4,8,...,32): bit-exact (bf16, MATH SDPA —
+   the deterministic backend the whole suite compares under).
+4. Streaming transformer == resident transformer (bit-exact).
 
 Env knobs: ``DARLUN_FLUX3_DIR`` (default /opt/darlun/models/flux-3-image-klein).
 """
@@ -114,6 +117,45 @@ def test_vae_bit_exact_real_weights(cuda):
         ref_img = ref.decode(z).sample
         our_img = ours.decode(z)
     assert_bit_exact({"pixels": ref_img}, {"pixels": our_img}, context="T3 FLUX3 VAE decode (real weights)")
+
+
+@pytest.mark.t3
+def test_text_encoder_bit_exact_real_weights(cuda):
+    """Qwen3-VL-4B multi-depth output (layers 4,8,...,32) bit-exact vs the
+    installed transformers reference (output_hidden_states)."""
+    if not (MODEL_DIR / "text_encoder" / "config.json").exists():
+        pytest.skip(f"no real weights at {MODEL_DIR} (set DARLUN_FLUX3_DIR)")
+    import math
+
+    import darlun.engine.loader as loader
+    from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+
+    te = loader.load_flux3_text_encoder(MODEL_DIR, device=cuda, dtype=torch.bfloat16, stream=False)
+
+    te_dir = MODEL_DIR / "text_encoder"
+    proc = AutoProcessor.from_pretrained(str(te_dir))
+    ref = Qwen3VLForConditionalGeneration.from_pretrained(str(te_dir), torch_dtype=torch.bfloat16).to(cuda).eval()
+
+    prompt = "a tiny orange cat sitting on a windowsill, soft morning light"
+    text = proc.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True)
+    tok = proc.tokenizer
+    real = tok(text, return_tensors="pt", truncation=True, max_length=4096)["input_ids"].shape[1]
+    length = min(math.ceil(real / 80) * 80, 4096)
+    inputs = tok(text, return_tensors="pt", padding="max_length", truncation=True, max_length=length)
+    mask = inputs["attention_mask"].to(cuda)
+    pos = (mask.long().cumsum(-1) - 1).masked_fill(mask == 0, 1)
+
+    with torch.no_grad(), torch.nn.attention.sdpa_kernel([torch.nn.attention.SDPBackend.MATH]):
+        out = ref(input_ids=inputs["input_ids"].to(cuda), attention_mask=mask,
+                  position_ids=pos[None].expand(4, -1, -1), output_hidden_states=True, use_cache=False)
+        ref_embeds = torch.stack([out.hidden_states[k] for k in (4, 8, 12, 16, 20, 24, 28, 32)], dim=1)
+        ref_embeds = ref_embeds.permute(0, 2, 1, 3).reshape(1, length, -1).to(torch.bfloat16)
+        my_embeds = te.model(inputs["input_ids"].to(cuda), attention_mask=mask, position_ids=pos,
+                             output_hidden_states=True)
+        my_embeds = torch.stack([my_embeds[k] for k in (4, 8, 12, 16, 20, 24, 28, 32)], dim=1)
+        my_embeds = my_embeds.permute(0, 2, 1, 3).reshape(1, length, -1).to(torch.bfloat16)
+
+    assert_bit_exact({"embeds": ref_embeds}, {"embeds": my_embeds}, context="T3 FLUX3 text encoder (real weights)")
 
 
 @pytest.mark.t3

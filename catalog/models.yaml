@@ -138,17 +138,16 @@ models:
 
   # ── FLUX.3 Image Klein (engine #2 — capability play: editing, multi-ref,
   #    bounding-box layout, 4K, strong text rendering). Ported bit-exact against
-  #    diffusers `main`; transformer + VAE golden-verified on the REAL weights
-  #    (tests/t3_golden/test_flux3_golden.py, max_abs=0). Text-encoder golden +
-  #    full-pipeline golden are pending (transformers lacks Qwen3-VL
-  #    output_hidden_states; see KLEIN-PLAN.md §8). Gated repo — download needs
-  #    `huggingface-cli login` + accepted FLUX.3 Kommunity License. ─────────────
+  #    diffusers `main` + transformers `output_hidden_states`; transformer, VAE
+  #    and text encoder golden-verified on the REAL weights
+  #    (tests/t3_golden/test_flux3_golden.py, max_abs=0). Gated repo — download
+  #    needs `huggingface-cli login` + accepted FLUX.3 Kommunity License. ──────
   - id: flux-3-image-klein
     display: "FLUX.3 Image Klein"
     summary: "distilled · 16 steps · no CFG · editing + multi-ref + layout"
     family: flux3
     capabilities: [t2i, i2i, layout]
-    status: engine-ready
+    status: ready
     sources:
       # classic diffusers layout (transformer/ + vae/ + text_encoder/) inside the
       # single gated repo; the tokenizer lives under text_encoder/.
