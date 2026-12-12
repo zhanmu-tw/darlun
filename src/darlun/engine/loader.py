@@ -675,19 +675,16 @@ def load_flux3_text_encoder(
 def _load_flux3_processor(directory: Path):
     """Load the Qwen3-VL processor for the FLUX.3 chat template + tokenizer.
 
-    Falls back to the text encoder's own config when the checkpoint does not
-    bundle a ``processor/`` directory (the Qwen3-VL-4B processor is a separate
-    gated repo referenced by the manifest in the real checkpoint).
+    The FLUX.3 checkpoint bundles the tokenizer/processor directly under
+    ``text_encoder/`` (chat_template.json + tokenizer*.json + vocab/merges), so
+    that subdir is tried first; a separate ``processor/`` dir is accepted too.
     """
     from transformers import AutoProcessor
 
-    processor_dir = directory / "processor"
-    if processor_dir.exists():
-        return AutoProcessor.from_pretrained(str(processor_dir))
-    # M0 note: the real checkpoint references the Qwen3-VL-4B processor repo
-    # (e.g. Qwen/Qwen3-VL-4B-Instruct); the caller should supply it explicitly
-    # until the manifest-driven download wires it in (KLEIN-PLAN.md §8).
+    for subdir in ("text_encoder", "processor"):
+        candidate = directory / subdir
+        if (candidate / "tokenizer_config.json").exists() or (candidate / "preprocessor_config.json").exists():
+            return AutoProcessor.from_pretrained(str(candidate))
     raise FileNotFoundError(
-        f"no processor/ in {directory}; supply the Qwen3-VL-4B processor explicitly "
-        "(the FLUX.3 checkpoint references it via manifest.json, resolved in M0)"
+        f"no processor/tokenizer under {directory}/text_encoder or {directory}/processor"
     )
