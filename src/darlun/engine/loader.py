@@ -477,18 +477,24 @@ def load_vae21(
 
 
 # ---------------------------------------------------------------------------
-# FLUX.3 Image Klein (KLEIN-PLAN.md §4 — single-file ModularPipeline format).
+# FLUX.3 Image Klein (KLEIN-PLAN.md §4).
 #
-# The FLUX.3 checkpoint is diffusers' ModularPipeline format: a single
-# ``model.safetensors`` (all component weights) + ``config.json`` +
-# ``manifest.json`` (component -> config map), NOT the classic
-# ``transformer/``-``text_encoder/``-``vae/`` folder layout. The repo is gated
-# (license gate) so download must pass ``token=True``.
+# The FLUX.3 checkpoint (black-forest-labs/flux-3-image-klein) ships BOTH the
+# classic diffusers component layout AND a single-file ModularPipeline layout
+# (verified against the HF file listing, 2026-12-11):
 #
-# NOTE: the exact ``manifest.json`` schema and per-component key prefix are
-# resolved in M0 (KLEIN-PLAN.md §8) against the gated checkpoint; the loaders
-# below detect the prefix from the actual safetensors keys (same pattern as
-# ``_text_encoder_remap``) and fall back to a bare (single-component) key set.
+#   transformer/   config.json + diffusion_pytorch_model-*.safetensors(+index)  [classic]
+#   vae/           config.json + diffusion_pytorch_model.safetensors            [classic]
+#   text_encoder/  config.json + model-*.safetensors(+index)                    [transformers]
+#   model.safetensors + manifest.json + config.json                            [single-file modular]
+#   variants/{fp8r,nvfp4}/...                                                   [quantized single-file]
+#
+# We prefer the classic layout (identity keymap, same pattern as the Qwen
+# loaders above) and fall back to the single-file modular layout (prefix
+# detected from the safetensors keys). The repo is gated (FLUX.3 Kommunity
+# License) so download must pass ``token=True`` (KLEIN-PLAN.md §1). NOTE: the
+# exact ``manifest.json`` schema is confirmed by M0 once the license gate is
+# accepted — the prefix-detection fallback covers both layouts until then.
 # ---------------------------------------------------------------------------
 
 _FLUX3_STREAM_PREFIXES = (
@@ -499,43 +505,43 @@ _FLUX3_STREAM_PREFIXES = (
 )
 
 
-def _flux3_manifest(directory: Path) -> dict:
-    """Read the ModularPipeline manifest.json (component -> config), falling
-    back to config.json when no manifest is present."""
-    manifest_path = directory / "manifest.json"
-    if manifest_path.exists():
-        return json.loads(manifest_path.read_text())
-    config_path = directory / "config.json"
-    if config_path.exists():
-        return json.loads(config_path.read_text())
-    raise FileNotFoundError(f"no manifest.json or config.json in {directory}")
+def _flux3_component_dir(directory: Path, component: str) -> Path:
+    """Classic subdirectory when present, else the single-file directory."""
+    subdir = directory / component
+    return subdir if subdir.is_dir() else directory
 
 
 def _flux3_component_config(directory: Path, component: str) -> dict:
-    """Return the config dict for one component of the modular checkpoint."""
-    manifest = _flux3_manifest(directory)
-    # manifest.json is keyed by component name; config.json may nest them too
-    if isinstance(manifest, dict) and component in manifest:
-        entry = manifest[component]
-        if isinstance(entry, dict):
-            return entry
-    return manifest
+    """Config dict for one component: the classic ``<component>/config.json``, or
+    the single-file manifest.json (component-keyed), falling back to the root
+    config.json."""
+    subdir = directory / component
+    if (subdir / "config.json").exists():
+        return _load_config(subdir)
+    manifest_path = directory / "manifest.json"
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text())
+        if isinstance(manifest, dict) and component in manifest and isinstance(manifest[component], dict):
+            return manifest[component]
+    return _load_config(directory)
 
 
 def _flux3_component_seeker(directory: Path, component: str, ram_budget_bytes: int):
-    """SafetensorsSeeker over the single-file checkpoint, remapped to the
-    component's bare key names (strips the ``<component>.`` prefix when the
-    keys carry one)."""
-    st_files = sorted(directory.glob("*.safetensors"))
-    if not st_files:
-        raise FileNotFoundError(f"no *.safetensors in {directory} (expected the single-file model.safetensors)")
+    """SafetensorsSeeker over a component's weights.
+
+    Classic layout: the ``<component>/`` subdirectory (identity keymap via the
+    shard index or single-file scan). Single-file modular: the root directory,
+    remapped to strip the ``<component>.`` key prefix.
+    """
+    subdir = directory / component
+    if subdir.is_dir():
+        return SafetensorsSeeker(subdir, ram_budget_bytes=ram_budget_bytes)
     seeker = SafetensorsSeeker(directory, ram_budget_bytes=ram_budget_bytes)
     keys = seeker.keys()
     prefix = f"{component}."
     if any(k.startswith(prefix) for k in keys):
         remap = {k[len(prefix):]: k for k in keys if k.startswith(prefix)}
     else:
-        # bare keys (single-component file, or the manifest already scopes)
         remap = {k: k for k in keys}
     return RemappedSeeker(seeker, remap)
 

@@ -1,9 +1,10 @@
 """T1 oracle test: our FLUX.3 transformer vs diffusers — bit-exact (KLEIN-PLAN.md §3.1).
 
 Ground truth: diffusers ``main`` ``Flux3Transformer2DModel``
-(models/transformers/transformer_flux3.py). This test requires the pinned
-diffusers ``main`` commit (M0) — the installed 0.43 predates FLUX.3 and has no
-``Flux3Transformer2DModel``, so the test skips until then.
+(models/transformers/transformer_flux3.py). Pinned commit (M0):
+``c09288269fc9aa6902686dc29c38ef6af77c8d65`` (diffusers 0.44.0.dev0). The
+installed 0.43 predates FLUX.3 and has no ``Flux3Transformer2DModel``, so the
+test skips until that pin is installed (verified passing on the GPU oracle box).
 
 Tiny random-weight config on CPU mirrors the real module tree (num_layers=2,
 num_single_layers=2, 2 heads, head_dim 16, axes_dims_rope=(4,4,4,4) summing to

@@ -8,6 +8,9 @@ encoder/decoder is validated bit-exact against ``diffusers.AutoencoderKL`` (the
 installed 0.43 has it), and the FLUX.3-specific ``bn`` (BatchNorm2d for 2x2
 patch packing) + patch/unpatch helpers are tested directly.
 
+Pinned diffusers main commit (M0): ``c09288269fc9aa6902686dc29c38ef6af77c8d65``
+(diffusers 0.44.0.dev0).
+
 Tiny random-weight config on CPU (block_out_channels=(16, 32, 32, 32),
 latent_channels=4, norm_num_groups=8, 8x spatial compression, RGB I/O like the
 real config). Weights copy 1:1 from diffusers AutoencoderKL (identity keymap).
