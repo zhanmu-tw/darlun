@@ -39,6 +39,12 @@ modular checkpoint maps with zero renaming. Streaming (KLEIN-PLAN.md §5):
 ``single_transformer_blocks.`` are the stream prefixes; everything else stays
 resident. ``pos_embed`` and ``time_proj`` hold no parameters (computed tables
 built on CPU so meta-device construction survives).
+
+Bit-exactness note: verified bit-exact vs diffusers ``main`` on tiny fp32 weights
+(all three forward paths — distilled, base, image_cond). The reference declares
+``_keep_in_fp32_modules = ["norm_q", "norm_k"]`` (QK-norm stays fp32 when the
+model is loaded in bf16); replicating that at load time is a bf16-golden
+follow-up (needs the gated checkpoint) — the fp32 oracle path is unaffected.
 """
 
 from __future__ import annotations

@@ -601,15 +601,13 @@ def load_flux3_vae(
     config = _flux3_component_config(directory, "vae")
     model = Flux2VAE.from_config_dict(config)
     seeker = _flux3_component_seeker(directory, "vae", ram_budget_bytes=0)
-    sd = {k: seeker.get(k) for k, _ in model.named_parameters()}
-    model.load_state_dict(sd, strict=True)
-    # load the BatchNorm2d running stats too (they are buffers, not parameters)
-    bn_state = {}
-    for key in ("bn.running_mean", "bn.running_var", "bn.num_batches_tracked"):
-        if key in seeker:
-            bn_state[key] = seeker.get(key)
-    if bn_state:
-        model.load_state_dict(bn_state, strict=False)
+    # load parameters AND buffers (the ``bn`` BatchNorm2d running stats are
+    # buffers, not parameters, and are part of the checkpoint)
+    sd = {k: seeker.get(k) for k in model.state_dict().keys() if k in seeker}
+    missing = set(model.state_dict().keys()) - set(sd.keys())
+    if missing - {"bn.num_batches_tracked"}:
+        raise KeyError(f"FLUX.3 vae checkpoint missing keys: {sorted(missing)}")
+    model.load_state_dict(sd, strict=False)  # num_batches_tracked may be absent (inference-only counter)
     model = model.to(device=device, dtype=dtype).eval()
     model.requires_grad_(False)
     return model
