@@ -139,4 +139,4 @@ def test_streaming_equals_resident_real_weights(cuda):
     with torch.no_grad():
         a = resident(hs, ehs, t, img_ids, txt_ids, target_timestep=tt)
         b = streamed(hs, ehs, t, img_ids, txt_ids, target_timestep=tt)
-    assert_bit_exact({"resident": a}, {"streamed": b}, context="T3 FLUX3 streaming == resident")
+    assert_bit_exact({"velocity": a}, {"velocity": b}, context="T3 FLUX3 streaming == resident")
