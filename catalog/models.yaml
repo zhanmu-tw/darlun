@@ -138,9 +138,10 @@ models:
 
   # ── FLUX.3 Image Klein (engine #2 — capability play: editing, multi-ref,
   #    bounding-box layout, 4K, strong text rendering). Ported bit-exact against
-  #    diffusers `main` on tiny weights (tests/t1_arch/test_flux3_*); the
-  #    transformer/VAE/sampler are T1-verified. Golden run + gated download are
-  #    M0/M5 (gated checkpoint + diffusers main pin). See KLEIN-PLAN.md. ──────
+  #    diffusers `main`; transformer + VAE golden-verified on the REAL weights
+  #    (tests/t3_golden/test_flux3_golden.py, max_abs=0). Text-encoder golden +
+  #    full-pipeline golden are pending (transformers lacks Qwen3-VL
+  #    output_hidden_states; see KLEIN-PLAN.md §8). ─────────────────────────────
   - id: flux-3-image-klein
     display: "FLUX.3 Image Klein"
     summary: "distilled · 16 steps · no CFG · editing + multi-ref + layout"
