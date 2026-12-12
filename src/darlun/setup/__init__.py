@@ -362,6 +362,12 @@ def assess_requirements(
             f"{enc_note} instead of ~3s. Fast encode needs ~{te_gb + TE_RESIDENT_SLACK_GB:.0f} GB "
             f"free RAM (on a shared box, reserve it by capping the co-tenant)."
         )
+    elif fast_encode:
+        notes.append(
+            f"Free RAM covers the {te_gb} GB text encoder + headroom: the server "
+            f"pre-warms it into the page cache at startup, so even the first image "
+            f"encodes in ~3s (reclaimable, so it never harms a co-tenant)."
+        )
 
     # --- disk -------------------------------------------------------------
     need_gb = q_gb + te_gb + vae_gb

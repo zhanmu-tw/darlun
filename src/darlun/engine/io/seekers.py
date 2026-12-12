@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections import OrderedDict
 from pathlib import Path
 from typing import Iterable
@@ -41,6 +42,57 @@ def _available_ram_bytes() -> int:
     except OSError:
         pass
     return 0
+
+
+def prefault_files(paths: Iterable[Path], *, headroom_bytes: int = _WARM_MARGIN_BYTES) -> int:
+    """Read the given files into the OS **page cache** so later mmap reads hit
+    RAM instead of NVMe.
+
+    Unlike :meth:`SafetensorsSeeker.warm` (which clones weights into *owned*
+    anonymous RAM that the kernel can only reclaim by swapping), this leaves the
+    bytes as **reclaimable page-cache pages**: a co-tenant that needs RAM (e.g.
+    an LLM on the same box) can take them straight back without any swap, so a
+    pre-warm can never push the neighbour toward swap/OOM. The pages simply fall
+    back to streaming from disk if they are reclaimed — i.e. it degrades to the
+    cold behaviour, never worse.
+
+    Only faults the files when free RAM (MemAvailable) clearly covers them plus
+    ``headroom_bytes``; otherwise it is a no-op (stream on demand). Returns the
+    number of bytes requested for readahead.
+    """
+    files = []
+    total = 0
+    for p in paths:
+        try:
+            total += p.stat().st_size
+            files.append(p)
+        except OSError:
+            continue
+    avail = _available_ram_bytes()
+    if avail and total > avail - headroom_bytes:
+        logger.warning(
+            "prefault: skipping page-cache pre-warm — %.1f GB of weights exceed "
+            "available RAM (%.1f GB after a %.1f GB headroom); will stream from disk",
+            total / 1e9, (avail - headroom_bytes) / 1e9, headroom_bytes / 1e9,
+        )
+        return 0
+    read = 0
+    for p in files:
+        try:
+            with open(p, "rb") as fh:
+                # ask the kernel for readahead, then touch every page so the
+                # populate completes before the first generation starts
+                try:
+                    os.posix_fadvise(fh.fileno(), 0, 0, os.POSIX_FADV_WILLNEED)
+                except (OSError, AttributeError):
+                    pass
+                while chunk := fh.read(32 << 20):
+                    read += len(chunk)
+        except OSError:
+            continue
+    if read:
+        logger.info("prefault: pre-warmed %.1f GB into the page cache", read / 1e9)
+    return read
 
 
 class SafetensorsSeeker:
@@ -193,6 +245,15 @@ class SafetensorsSeeker:
         self._cache.clear()
         self._cache_bytes = 0
 
+    def data_files(self) -> list[Path]:
+        """Backing weight files this seeker reads from."""
+        return sorted(set(self._keymap.values()))
+
+    def prefault(self, *, headroom_bytes: int = _WARM_MARGIN_BYTES) -> int:
+        """Read backing files into the OS page cache (reclaimable, co-tenant
+        safe) so the first generation reads from RAM. Returns bytes warmed."""
+        return prefault_files(self.data_files(), headroom_bytes=headroom_bytes)
+
     def _cache_put(self, key: str, tensor: torch.Tensor) -> None:
         self._cache[key] = tensor
         self._cache_bytes += tensor.numel() * tensor.element_size()
@@ -261,6 +322,15 @@ class RemappedSeeker:
     def clear_cache(self):
         if hasattr(self._inner, "clear_cache"):
             self._inner.clear_cache()
+
+    def data_files(self):
+        return self._inner.data_files() if hasattr(self._inner, "data_files") else []
+
+    def prefault(self, *, headroom_bytes: int = _WARM_MARGIN_BYTES) -> int:
+        inner = getattr(self, "_inner", None)
+        if inner is None or not hasattr(inner, "prefault"):
+            return 0
+        return inner.prefault(headroom_bytes=headroom_bytes)
 
     def close(self):
         self._inner.close()

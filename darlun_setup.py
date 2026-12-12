@@ -258,6 +258,17 @@ def cmd_setup(args, catalog) -> int:
     else:
         ram_budget = max(2.0, ram_free * HEADROOM)
     cmd += ["--vram-budget-gb", f"{vram_budget:.2f}", "--ram-budget-gb", f"{ram_budget:.2f}"]
+    # VAE-decode torch.compile is on by default: it is the largest measured win
+    # (decode ~8.8s -> ~0.7s, imperceptible 60 dB difference) and the whole
+    # point of a fast server; --no-compile opts back out for bit-exact eager.
+    if not args.no_compile:
+        cmd += ["--compile"]
+    # text-encoder page-cache pre-warm is on by default in the server (it reads
+    # the encoder into RAM at startup when free RAM clearly covers it + a
+    # co-tenant headroom, so the FIRST image encodes in ~3s). --no-prewarm-te
+    # opts out; --te-prewarm-headroom-gb widens the safety margin.
+    if args.no_prewarm_te:
+        cmd += ["--no-prewarm-te"]
     # model-specific inference defaults from the catalog (steps / true-CFG scale
     # / negative prompt) — e.g. the Uncensored Omni build wants 35 steps + CFG
     # 5.0 with a single-space negative prompt to enable true CFG
@@ -299,6 +310,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ram-budget-gb", type=float, help="RAM cache budget (default: fit-based)")
     p.add_argument("--no-launch", action="store_true", help="download only, do not launch")
     p.add_argument("--force", action="store_true", help="continue even if hardware is below the model's minimum requirements")
+    p.add_argument("--no-compile", action="store_true", help="disable VAE-decode torch.compile in the generated launch (bit-exact eager decode, ~8.8s slower per image)")
+    p.add_argument("--no-prewarm-te", action="store_true", help="disable the text-encoder page-cache pre-warm in the generated launch (first image pays a cold ~8.5s encode read)")
     args = p.parse_args(argv)
 
     catalog = load_catalog()
@@ -311,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:
         args.yes or args.model or args.quant or args.gpu is not None
         or args.port is not None or args.host or args.vram_budget_gb is not None
         or args.ram_budget_gb is not None or args.no_launch or args.force
+        or args.no_compile or args.no_prewarm_te
     )
     if not args.setup and not explicit:
         scripts = sorted(Path(__file__).resolve().parent.glob("run-*.sh"))

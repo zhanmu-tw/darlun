@@ -141,6 +141,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--compile", action="store_true", help="torch.compile the VAE decode (opt-in, ULP-level approximation, faster)")
     parser.add_argument("--compile-transformer", action="store_true", help="torch.compile the transformer too (real-arithmetic RoPE; experimental)")
     parser.add_argument("--te-quant", choices=["bf16", "q8"], default="bf16", help="text encoder precision: bf16 (default, bit-exact) or q8 (Q8_0 GGUF — halves bytes streamed off NVMe; requires a converted model-q8.gguf)")
+    parser.add_argument("--no-prewarm-te", dest="prewarm_te", action="store_false", default=True, help="don't read the text encoder into the page cache at startup (by default the first image is warmed when free RAM clearly covers the encoder + headroom, so it encodes in ~3s instead of a cold ~8.5s read)")
+    parser.add_argument("--te-prewarm-headroom-gb", type=float, default=6.0, help="free RAM to keep spare when deciding whether to pre-warm the text encoder (co-tenant safety margin)")
     parser.add_argument("--log-level", default="info")
     args = parser.parse_args(argv)
 
@@ -171,6 +173,8 @@ def main(argv: list[str] | None = None) -> int:
             compile=args.compile,
             compile_transformer=args.compile_transformer,
             te_quant=args.te_quant,
+            prewarm_te=args.prewarm_te,
+            te_prewarm_headroom_gb=args.te_prewarm_headroom_gb,
         )
     else:
         from darlun.engine.qwen_image_pipeline import DarlunQwenImagePipeline

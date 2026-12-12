@@ -127,6 +127,8 @@ class DarlunQwenImage21Pipeline:
         compile: bool = False,
         compile_transformer: bool = False,
         te_quant: str = "bf16",
+        prewarm_te: bool = True,
+        te_prewarm_headroom_gb: float = 6.0,
         processor=None,
     ) -> "DarlunQwenImage21Pipeline":
         """Assemble from a Qwen-Image-2.1 diffusers-format model directory.
@@ -135,6 +137,11 @@ class DarlunQwenImage21Pipeline:
         ``scheduler/scheduler_config.json`` and ``model_index.json`` (the
         official Qwen/Qwen-Image-2.1[-Turbo] layout; GGUF transformer weights
         work too — the loader picks the seeker by file type).
+
+        ``prewarm_te``: read the text encoder into the OS page cache at load
+        when free RAM clearly covers it plus ``te_prewarm_headroom_gb``, so the
+        first prompt encodes from RAM (~3s) instead of a cold ~8.5s disk read.
+        Reclaimable and co-tenant safe (see :func:`loader.load_text_encoder21`).
         """
         from darlun.engine import loader
 
@@ -153,6 +160,8 @@ class DarlunQwenImage21Pipeline:
             model_dir / "text_encoder",
             device=device, dtype=dtype, ram_budget_bytes=ram_budget_bytes, stream=stream,
             te_quant=te_quant,
+            prewarm=prewarm_te,
+            prewarm_headroom_bytes=int(te_prewarm_headroom_gb * 2**30),
         )
         vae = loader.load_vae21(model_dir / "vae", device=device, dtype=dtype)
 

@@ -393,6 +393,8 @@ def load_text_encoder21(
     ram_budget_bytes: int = 0,
     stream: bool = True,
     te_quant: str = "bf16",
+    prewarm: bool = True,
+    prewarm_headroom_bytes: int = 6 * 2**30,
 ) -> nn.Module:
     """Qwen3VLTextEncoder from a transformers-format directory (checkpoint keys
     carry the ``model.language_model.`` prefix; visual/lm_head are skipped).
@@ -400,6 +402,14 @@ def load_text_encoder21(
     ``te_quant``: ``bf16`` (default, bit-exact safetensors) or ``q8`` — the
     opt-in Q8_0 GGUF (see ``darlun.tools.quantize_te``), which halves the bytes
     streamed off NVMe with no extra RAM. ``q8`` requires a ``*.gguf`` to exist.
+
+    ``prewarm``: when the box has free RAM (MemAvailable) above the encoder size
+    plus ``prewarm_headroom_bytes``, read the weights into the OS page cache at
+    load so the *first* prompt encodes from RAM (~3s) instead of paying one cold
+    ~8.5s read. Uses reclaimable page-cache pages, not owned RAM, so a co-tenant
+    (an LLM on the same box) can always take the memory back — a pre-warm can
+    never push the neighbour toward swap. When there is not clearly room, it is
+    skipped and weights stream from disk on demand (the cold behaviour).
     """
     from darlun.engine.models.text_encoder.qwen3vl import Qwen3VLTextEncoder
 
@@ -427,13 +437,13 @@ def load_text_encoder21(
     )
     streamer.model.eval()
     streamer.model._streamer = streamer  # lets the pipeline offload/onload resident tensors
-    if ram_budget_bytes > 0:
-        # Pre-read the USED text-encoder weights into owned RAM so prompt
-        # encoding doesn't fault 17.5 GB from disk on every generation (the
-        # transformer already released its redundant cache when fully pinned).
-        # warm() targets the remapped keys, skipping the unused visual tower
-        # and lm_head.
-        remapped.warm()
+    if prewarm:
+        # Read the encoder weights into the (reclaimable) OS page cache so the
+        # first prompt encodes from RAM, not a cold ~8.5s NVMe read. Gated on
+        # MemAvailable inside prefault(); never forces swap (see load docstring),
+        # so it is safe next to a co-tenant LLM. This is the same residency you
+        # otherwise only get *after* the first generation.
+        remapped.prefault(headroom_bytes=prewarm_headroom_bytes)
     return streamer.model
 
 

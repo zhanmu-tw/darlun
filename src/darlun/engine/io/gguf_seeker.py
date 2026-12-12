@@ -31,7 +31,7 @@ from typing import Iterable
 import torch
 
 from .gguf import GgufFile, GgufTensorInfo, dequantize_packed, packed_size, type_name
-from .seekers import _WARM_MARGIN_BYTES, _available_ram_bytes
+from .seekers import _WARM_MARGIN_BYTES, _available_ram_bytes, prefault_files
 
 logger = logging.getLogger("darlun.engine")
 
@@ -222,6 +222,15 @@ class GgufSeeker:
         stay open so weights can still be re-read on demand."""
         self._cache.clear()
         self._cache_bytes = 0
+
+    def data_files(self) -> list[Path]:
+        """Backing GGUF files this seeker reads from."""
+        return sorted({path for path, _info in self._keymap.values()})
+
+    def prefault(self, *, headroom_bytes: int = _WARM_MARGIN_BYTES) -> int:
+        """Read backing GGUFs into the OS page cache (reclaimable, co-tenant
+        safe) so the first generation reads from RAM. Returns bytes warmed."""
+        return prefault_files(self.data_files(), headroom_bytes=headroom_bytes)
 
     def close(self) -> None:
         for h in self._handles.values():

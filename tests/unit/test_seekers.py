@@ -157,3 +157,61 @@ def test_remapped_seeker_translates_and_hides(tmp_path):
     assert torch.equal(remapped.get("layers.0.w"), sd["model.layers.0.w"])
     assert "visual.blocks.0.weight" not in remapped
     assert "lm_head.weight" not in remapped
+
+
+# --- page-cache pre-warm (co-tenant safe) ----------------------------------
+
+def test_prefault_reads_when_room(tmp_path, monkeypatch):
+    """With ample free RAM, prefault reads the whole file and returns its size
+    (into the page cache — the owned RAM cache stays empty)."""
+    from darlun.engine.io import seekers
+
+    monkeypatch.setattr(seekers, "_available_ram_bytes", lambda: 1 << 40)  # plenty
+    save_file({"a": torch.randn(8)}, tmp_path / "m.safetensors")
+    seeker = SafetensorsSeeker(tmp_path)
+    n = seeker.prefault()
+    size = (tmp_path / "m.safetensors").stat().st_size
+    assert n == size
+    assert seeker.cache_stats()["entries"] == 0  # page cache only, not owned RAM
+
+
+def test_prefault_skips_when_ram_starved(tmp_path, monkeypatch):
+    """Free RAM below size + headroom -> no-op (stream on demand), and the file
+    is still readable afterwards."""
+    from darlun.engine.io import seekers
+
+    monkeypatch.setattr(seekers, "_available_ram_bytes", lambda: 1 << 20)  # 1 MB
+    save_file({"a": torch.randn(64)}, tmp_path / "m.safetensors")
+    seeker = SafetensorsSeeker(tmp_path)
+    assert seeker.prefault() == 0
+    assert seeker.get("a").shape == (64,)
+
+
+def test_prefault_respects_headroom(tmp_path, monkeypatch):
+    """Ample-looking RAM that is still short of size + headroom must skip."""
+    from darlun.engine.io import seekers
+
+    save_file({"a": torch.randn(1024)}, tmp_path / "m.safetensors")
+    size = (tmp_path / "m.safetensors").stat().st_size
+    # available covers the file but not the 6 GiB headroom -> skip
+    monkeypatch.setattr(seekers, "_available_ram_bytes",
+                        lambda: size + seekers._WARM_MARGIN_BYTES - 1)
+    assert SafetensorsSeeker(tmp_path).prefault() == 0
+
+
+def test_prefault_reports_data_files(tmp_path):
+    save_file({"a": torch.randn(2)}, tmp_path / "m.safetensors")
+    seeker = SafetensorsSeeker(tmp_path)
+    files = seeker.data_files()
+    assert files == [tmp_path / "m.safetensors"]
+
+
+def test_remapped_prefault_delegates(tmp_path, monkeypatch):
+    from darlun.engine.io import seekers
+
+    monkeypatch.setattr(seekers, "_available_ram_bytes", lambda: 1 << 40)  # plenty
+    save_file({"model.layers.0.w": torch.randn(4)}, tmp_path / "m.safetensors")
+    inner = SafetensorsSeeker(tmp_path)
+    remapped = RemappedSeeker(inner, {"layers.0.w": "model.layers.0.w"})
+    assert remapped.prefault() == (tmp_path / "m.safetensors").stat().st_size
+    assert remapped.data_files() == [tmp_path / "m.safetensors"]
