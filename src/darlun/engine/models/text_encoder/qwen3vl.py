@@ -374,8 +374,10 @@ class Qwen3VLTextEncoder(nn.Module):
         input_ids: torch.Tensor,
         attention_mask: torch.Tensor | None = None,
         final_norm: bool = False,
-    ) -> torch.Tensor:
-        """Returns hidden states (B, S, hidden).
+        position_ids: torch.Tensor | None = None,
+        output_hidden_states: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, ...]:
+        """Returns hidden states (B, S, hidden), or a tuple of per-layer states.
 
         ``final_norm=False`` (default): the last decoder layer's output BEFORE
         the final RMSNorm — what diffusers' Qwen-Image-2.1 pipeline consumes
@@ -384,17 +386,37 @@ class Qwen3VLTextEncoder(nn.Module):
         ``final_norm=True``: post-final-norm output — the plain transformers
         ``last_hidden_state`` convention (same as qwen25_vl.py's forward).
 
+        ``position_ids``: optional explicit (B, S) text position ids, broadcast
+        to the 3 M-RoPE axes. FLUX.3 passes padding positions as 1 (the training
+        environment's convention); Qwen-Image-2.1 omits it (plain arange).
+
+        ``output_hidden_states=True``: return the transformers ``hidden_states``
+        tuple — index 0 is the embedding output, index ``i`` the output of
+        decoder layer ``i-1`` (post-layer, PRE-final-norm). FLUX.3's text
+        encoder stacks ``hidden_states[4, 8, ..., 32]`` (see qwen3vl_flux3.py).
+
         Text-only: no vision tower, no cache, no generation.
         """
         hidden_states = self.embed_tokens(input_ids)
         bsz, seq_len = input_ids.shape
 
-        # text-only position ids: arange(S) broadcast to the 3 M-RoPE axes
-        # (the oracle expands to 4 axes then drops axis 0 — identical result)
-        position_ids = torch.arange(seq_len, device=hidden_states.device).view(1, 1, -1).expand(3, bsz, -1)
+        if position_ids is None:
+            # text-only position ids: arange(S) broadcast to the 3 M-RoPE axes
+            # (the oracle expands to 4 axes then drops axis 0 — identical result)
+            position_ids = torch.arange(seq_len, device=hidden_states.device).view(1, 1, -1).expand(3, bsz, -1)
+        elif position_ids.ndim == 2:
+            # explicit (B, S) text ids (FLUX.3): broadcast to the 3 M-RoPE axes
+            position_ids = position_ids.view(1, bsz, -1).expand(3, bsz, -1)
         cos, sin = self.rotary_emb(hidden_states, position_ids)
 
         attn_mask = self._build_mask(attention_mask, bsz, seq_len, hidden_states.device)
+
+        if output_hidden_states:
+            all_hidden_states = [hidden_states]  # index 0 = embeddings (transformers convention)
+            for decoder_layer in self.layers:
+                hidden_states = decoder_layer(hidden_states, attn_mask, cos, sin)
+                all_hidden_states.append(hidden_states)
+            return tuple(all_hidden_states)
 
         for decoder_layer in self.layers:
             hidden_states = decoder_layer(hidden_states, attn_mask, cos, sin)

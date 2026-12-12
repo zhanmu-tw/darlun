@@ -135,3 +135,33 @@ models:
   # qwen-image-2.1-edit       (Qwen/Qwen-Image-2.1 edit path — pipeline phase 2)
   # qwen-image-2.1-q4 + TE GGUF (Qwen/Qwen3-VL-8B-Instruct-GGUF — VERIFY
   #   tensor shapes vs 2.1 text_config: hidden 4096 / 36L / vocab 151936)
+
+  # ── FLUX.3 Image Klein (engine #2 — capability play: editing, multi-ref,
+  #    bounding-box layout, 4K, strong text rendering). Ported bit-exact against
+  #    diffusers `main` on tiny weights (tests/t1_arch/test_flux3_*); the
+  #    transformer/VAE/sampler are T1-verified. Golden run + gated download are
+  #    M0/M5 (gated checkpoint + diffusers main pin). See KLEIN-PLAN.md. ──────
+  - id: flux-3-image-klein
+    display: "FLUX.3 Image Klein"
+    summary: "distilled · 16 steps · no CFG · editing + multi-ref + layout"
+    family: flux3
+    capabilities: [t2i, i2i, layout]
+    status: engine-ready
+    sources:
+      # Single-file ModularPipeline format: model.safetensors + config.json +
+      # manifest.json (NOT the classic transformer/text_encoder/vae folders).
+      # Gated (license gate) — download must pass token=True (KLEIN-PLAN.md §1).
+      checkpoint: "black-forest-labs/flux-3-image-klein"
+      text_encoder: "Qwen/Qwen3-VL-4B-Instruct"   # text tower + processor (M0: VERIFY exact repo)
+    quants:
+      - { file: "model.safetensors", gb: 18.8, level: bf16 }   # diffusers-measured bf16 peak
+      - { file: "variants/fp8r/*.safetensors", gb: 9.4, level: fp8r, lossy: true }
+    fixed_sizes:
+      text_encoder_gb: 8.0          # Qwen3-VL-4B (4B tower, ~8 GB bf16)
+      vae_gb: 0.17
+    defaults: { steps: 16, cfg_scale: 1.0, resolution: 1024, flow_map: true }
+    fit:
+      gpu_working_set_gb: { bf16: 20.7, fp8r: 11.0 }
+      min_free_vram_gb: 2.0
+      min_free_ram_gb: 12.0
+    license: flux-kommunity   # free commercial < $5M/yr revenue; NOT Apache/MIT

@@ -474,3 +474,199 @@ def load_vae21(
     # intermediate activation during decode — a multi-GB leak per tile.
     model.requires_grad_(False)
     return model
+
+
+# ---------------------------------------------------------------------------
+# FLUX.3 Image Klein (KLEIN-PLAN.md §4 — single-file ModularPipeline format).
+#
+# The FLUX.3 checkpoint is diffusers' ModularPipeline format: a single
+# ``model.safetensors`` (all component weights) + ``config.json`` +
+# ``manifest.json`` (component -> config map), NOT the classic
+# ``transformer/``-``text_encoder/``-``vae/`` folder layout. The repo is gated
+# (license gate) so download must pass ``token=True``.
+#
+# NOTE: the exact ``manifest.json`` schema and per-component key prefix are
+# resolved in M0 (KLEIN-PLAN.md §8) against the gated checkpoint; the loaders
+# below detect the prefix from the actual safetensors keys (same pattern as
+# ``_text_encoder_remap``) and fall back to a bare (single-component) key set.
+# ---------------------------------------------------------------------------
+
+_FLUX3_STREAM_PREFIXES = (
+    "mode_blocks.image.",
+    "mode_blocks.image_cond.",
+    "txt_mode_blocks.",
+    "single_transformer_blocks.",
+)
+
+
+def _flux3_manifest(directory: Path) -> dict:
+    """Read the ModularPipeline manifest.json (component -> config), falling
+    back to config.json when no manifest is present."""
+    manifest_path = directory / "manifest.json"
+    if manifest_path.exists():
+        return json.loads(manifest_path.read_text())
+    config_path = directory / "config.json"
+    if config_path.exists():
+        return json.loads(config_path.read_text())
+    raise FileNotFoundError(f"no manifest.json or config.json in {directory}")
+
+
+def _flux3_component_config(directory: Path, component: str) -> dict:
+    """Return the config dict for one component of the modular checkpoint."""
+    manifest = _flux3_manifest(directory)
+    # manifest.json is keyed by component name; config.json may nest them too
+    if isinstance(manifest, dict) and component in manifest:
+        entry = manifest[component]
+        if isinstance(entry, dict):
+            return entry
+    return manifest
+
+
+def _flux3_component_seeker(directory: Path, component: str, ram_budget_bytes: int):
+    """SafetensorsSeeker over the single-file checkpoint, remapped to the
+    component's bare key names (strips the ``<component>.`` prefix when the
+    keys carry one)."""
+    st_files = sorted(directory.glob("*.safetensors"))
+    if not st_files:
+        raise FileNotFoundError(f"no *.safetensors in {directory} (expected the single-file model.safetensors)")
+    seeker = SafetensorsSeeker(directory, ram_budget_bytes=ram_budget_bytes)
+    keys = seeker.keys()
+    prefix = f"{component}."
+    if any(k.startswith(prefix) for k in keys):
+        remap = {k[len(prefix):]: k for k in keys if k.startswith(prefix)}
+    else:
+        # bare keys (single-component file, or the manifest already scopes)
+        remap = {k: k for k in keys}
+    return RemappedSeeker(seeker, remap)
+
+
+def load_flux3_transformer(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.bfloat16,
+    ram_budget_bytes: int = 0,
+    vram_budget_bytes: int = 0,
+    stream: bool = True,
+) -> nn.Module:
+    """Flux3Transformer from a single-file modular checkpoint directory.
+
+    The seeker reads ``model.safetensors`` and strips the ``transformer.``
+    prefix; the streaming prefixes are the per-mode and joint blocks
+    (KLEIN-PLAN.md §5). ``context_embedder`` and the modulations stay resident.
+    """
+    from darlun.engine.models.flux.transformer import Flux3Transformer
+
+    directory = Path(directory)
+    config = _flux3_component_config(directory, "transformer")
+
+    if not stream:
+        model = _construct(Flux3Transformer, config, meta=False)
+        seeker = _flux3_component_seeker(directory, "transformer", ram_budget_bytes)
+        return _load_resident(model, seeker).to(device=device, dtype=dtype).eval()
+
+    model = _construct(Flux3Transformer, config, meta=True)
+    seeker = _flux3_component_seeker(directory, "transformer", ram_budget_bytes)
+    streamer = NaiveBlockStreamer(
+        model, seeker, stream_prefixes=_FLUX3_STREAM_PREFIXES, device=device, dtype=dtype,
+        vram_budget_bytes=vram_budget_bytes,
+    )
+    streamer.model.eval()
+    streamer.model._streamer = streamer
+    if ram_budget_bytes > 0:
+        if streamer.fully_pinned:
+            seeker.clear_cache()
+        else:
+            seeker.warm()
+    return streamer.model
+
+
+def load_flux3_vae(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.bfloat16,
+) -> nn.Module:
+    """Flux2VAE — always resident (standard SD KL VAE, ~168 MB bf16 at the real
+    config; the ``bn`` running stats are loaded with the rest of the state)."""
+    from darlun.engine.models.vae.flux2_vae import Flux2VAE
+
+    directory = Path(directory)
+    config = _flux3_component_config(directory, "vae")
+    model = Flux2VAE.from_config_dict(config)
+    seeker = _flux3_component_seeker(directory, "vae", ram_budget_bytes=0)
+    sd = {k: seeker.get(k) for k, _ in model.named_parameters()}
+    model.load_state_dict(sd, strict=True)
+    # load the BatchNorm2d running stats too (they are buffers, not parameters)
+    bn_state = {}
+    for key in ("bn.running_mean", "bn.running_var", "bn.num_batches_tracked"):
+        if key in seeker:
+            bn_state[key] = seeker.get(key)
+    if bn_state:
+        model.load_state_dict(bn_state, strict=False)
+    model = model.to(device=device, dtype=dtype).eval()
+    model.requires_grad_(False)
+    return model
+
+
+def load_flux3_text_encoder(
+    directory: str | Path,
+    *,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.bfloat16,
+    ram_budget_bytes: int = 0,
+    stream: bool = True,
+) -> "Flux3TextEncoder":
+    """Qwen3-VL-4B text tower wrapped for the FLUX.3 multi-depth output.
+
+    The checkpoint's ``text_encoder.`` keys carry the full
+    ``Qwen3VLForConditionalGeneration`` layout (``model.language_model.`` prefix
+    + ``model.visual.*``/``lm_head.*`` we skip); the bare text-tower keys load
+    into :class:`~darlun.engine.models.text_encoder.qwen3vl.Qwen3VLTextEncoder`.
+    """
+    from darlun.engine.models.text_encoder.qwen3vl import Qwen3VLTextEncoder
+    from darlun.engine.models.text_encoder.qwen3vl_flux3 import Flux3TextEncoder
+
+    directory = Path(directory)
+    config = _flux3_component_config(directory, "text_encoder")
+    text_config = config.get("text_config", config)
+
+    if not stream:
+        model = _construct(Qwen3VLTextEncoder, text_config, meta=False)
+        seeker = _flux3_component_seeker(directory, "text_encoder", ram_budget_bytes)
+        remap = _text_encoder_remap(seeker.keys(), [k for k, _ in model.named_parameters()])
+        return Flux3TextEncoder(
+            _load_resident(model, RemappedSeeker(seeker, remap)).to(device=device, dtype=dtype).eval(),
+            _load_flux3_processor(directory),
+        )
+
+    model = _construct(Qwen3VLTextEncoder, text_config, meta=True)
+    seeker = _flux3_component_seeker(directory, "text_encoder", ram_budget_bytes)
+    remap = _text_encoder_remap(seeker.keys(), [k for k, _ in model.named_parameters()])
+    streamer = NaiveBlockStreamer(
+        model, RemappedSeeker(seeker, remap), stream_prefixes=("layers.",), device=device, dtype=dtype,
+    )
+    streamer.model.eval()
+    streamer.model._streamer = streamer
+    return Flux3TextEncoder(streamer.model, _load_flux3_processor(directory))
+
+
+def _load_flux3_processor(directory: Path):
+    """Load the Qwen3-VL processor for the FLUX.3 chat template + tokenizer.
+
+    Falls back to the text encoder's own config when the checkpoint does not
+    bundle a ``processor/`` directory (the Qwen3-VL-4B processor is a separate
+    gated repo referenced by the manifest in the real checkpoint).
+    """
+    from transformers import AutoProcessor
+
+    processor_dir = directory / "processor"
+    if processor_dir.exists():
+        return AutoProcessor.from_pretrained(str(processor_dir))
+    # M0 note: the real checkpoint references the Qwen3-VL-4B processor repo
+    # (e.g. Qwen/Qwen3-VL-4B-Instruct); the caller should supply it explicitly
+    # until the manifest-driven download wires it in (KLEIN-PLAN.md §8).
+    raise FileNotFoundError(
+        f"no processor/ in {directory}; supply the Qwen3-VL-4B processor explicitly "
+        "(the FLUX.3 checkpoint references it via manifest.json, resolved in M0)"
+    )
