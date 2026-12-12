@@ -330,7 +330,7 @@ def assess_requirements(
         blockers.append(
             "No NVIDIA CUDA GPU detected. Darlun needs a CUDA GPU with bf16 "
             "tensor cores (Ampere/RTX 30-series or newer); CPU inference is not "
-            "a supported path for an 8B diffusion model."
+            "a supported path for a multi-billion-parameter diffusion model."
         )
     else:
         if vram < min_vram:
@@ -464,6 +464,56 @@ def download_model(
     ))
     return target
 
+def download_flux3(
+    model: dict,
+    target: Path,
+    *,
+    token: bool = True,
+    progress: bool = True,
+) -> Path:
+    """Fetch the FLUX.3 checkpoint (single gated repo) into ``target/``.
+
+    The repo ships the classic diffusers layout (``transformer/`` + ``vae/`` +
+    ``text_encoder/``, with the tokenizer under ``text_encoder/``) plus the
+    single-file modular export and the root configs. ``token=True`` uses the
+    cached ``huggingface-cli login`` (the repo is behind the FLUX.3 Kommunity
+    License gate — the user must have accepted it on the HF page first).
+    """
+    from huggingface_hub import snapshot_download
+
+    target.mkdir(parents=True, exist_ok=True)
+    repo = model["sources"]["checkpoint"]
+    try:
+        snapshot_download(
+            repo,
+            token=token,
+            local_dir=str(target),
+            allow_patterns=[
+                "transformer/*",
+                "vae/*",
+                "text_encoder/*",
+                "ae.safetensors",
+                "config.json",
+                "manifest.json",
+                "modular_model_index.json",
+            ],
+        )
+    except Exception as exc:
+        msg = str(exc)
+        if "gated" in msg.lower() or "not in the authorized list" in msg or "401" in msg or "403" in msg:
+            raise RuntimeError(
+                f"FLUX.3 is gated: accept the FLUX.3 Kommunity License at "
+                f"https://huggingface.co/{repo} (then `huggingface-cli login` with a "
+                f"token that has access). Underlying error: {msg}"
+            ) from exc
+        raise
+
+    (target / "darlun-selection.json").write_text(json.dumps(
+        {"model": model["id"], "quant": "bf16", "source_repo": repo}, indent=2
+    ))
+    return target
+
+
 def save_run_script(repo_root: Path, model_id: str, display: str, cmd: list[str]) -> Path:
     """Persist the exact launch command as ``run-<model-id>.sh`` (Strata pattern)
     so re-launching is ``./run-<model-id>.sh`` instead of re-running setup.
@@ -484,7 +534,7 @@ def save_run_script(repo_root: Path, model_id: str, display: str, cmd: list[str]
 
 
 def is_model_downloaded(model: dict, quant: dict, target: Path) -> bool:
-    """True when the transformer GGUF + config + TE/VAE weights are all present.
+    """True when the transformer + config + TE/VAE weights are all present.
 
     ``huggingface_hub`` downloads are resumable, so a missing file just means
     the next download picks up where it left off — this is only a fast-path
@@ -492,6 +542,16 @@ def is_model_downloaded(model: dict, quant: dict, target: Path) -> bool:
     """
     def _has_safetensors(d: Path) -> bool:
         return d.is_dir() and any(d.glob("*.safetensors"))
+
+    if model.get("family") == "flux3":
+        # classic diffusers layout: transformer shards (+ index.json), vae/, text_encoder/
+        tf = target / "transformer"
+        return (
+            (tf / "config.json").exists()
+            and _has_safetensors(tf)
+            and _has_safetensors(target / "vae")
+            and _has_safetensors(target / "text_encoder")
+        )
 
     return (
         (target / "transformer" / quant["file"]).exists()

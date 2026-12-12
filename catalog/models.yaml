@@ -141,7 +141,8 @@ models:
   #    diffusers `main`; transformer + VAE golden-verified on the REAL weights
   #    (tests/t3_golden/test_flux3_golden.py, max_abs=0). Text-encoder golden +
   #    full-pipeline golden are pending (transformers lacks Qwen3-VL
-  #    output_hidden_states; see KLEIN-PLAN.md §8). ─────────────────────────────
+  #    output_hidden_states; see KLEIN-PLAN.md §8). Gated repo — download needs
+  #    `huggingface-cli login` + accepted FLUX.3 Kommunity License. ─────────────
   - id: flux-3-image-klein
     display: "FLUX.3 Image Klein"
     summary: "distilled · 16 steps · no CFG · editing + multi-ref + layout"
@@ -149,20 +150,18 @@ models:
     capabilities: [t2i, i2i, layout]
     status: engine-ready
     sources:
-      # Single-file ModularPipeline format: model.safetensors + config.json +
-      # manifest.json (NOT the classic transformer/text_encoder/vae folders).
-      # Gated (license gate) — download must pass token=True (KLEIN-PLAN.md §1).
+      # classic diffusers layout (transformer/ + vae/ + text_encoder/) inside the
+      # single gated repo; the tokenizer lives under text_encoder/.
       checkpoint: "black-forest-labs/flux-3-image-klein"
-      text_encoder: "Qwen/Qwen3-VL-4B-Instruct"   # text tower + processor (M0: VERIFY exact repo)
     quants:
-      - { file: "model.safetensors", gb: 18.8, level: bf16 }   # diffusers-measured bf16 peak
-      - { file: "variants/fp8r/*.safetensors", gb: 9.4, level: fp8r, lossy: true }
+      - { file: "bf16", gb: 11.0, level: bf16 }   # transformer shards (~11 GB bf16)
+      # variants/fp8r + nvfp4 are future (lossy; A/B-gated, never default)
     fixed_sizes:
       text_encoder_gb: 8.0          # Qwen3-VL-4B (4B tower, ~8 GB bf16)
       vae_gb: 0.17
     defaults: { steps: 16, cfg_scale: 1.0, resolution: 1024, flow_map: true }
     fit:
-      gpu_working_set_gb: { bf16: 20.7, fp8r: 11.0 }
-      min_free_vram_gb: 2.0
+      gpu_working_set_gb: { bf16: 11.5 }   # measured peak (resident denoise @1024)
+      min_free_vram_gb: 12.0
       min_free_ram_gb: 12.0
     license: flux-kommunity   # free commercial < $5M/yr revenue; NOT Apache/MIT

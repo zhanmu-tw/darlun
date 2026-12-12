@@ -96,12 +96,12 @@ class DarlunFlux3Pipeline:
         stream: bool = True,
         token: str | bool | None = None,
     ) -> "DarlunFlux3Pipeline":
-        """Assemble from a FLUX.3 single-file modular checkpoint directory.
+        """Assemble from a FLUX.3 checkpoint directory.
 
-        Expects ``model.safetensors`` + ``config.json`` + ``manifest.json`` (the
-        diffusers ``ModularPipeline`` format) plus the Qwen3-VL-4B text encoder
-        and processor (referenced by the manifest). ``token`` enables the gated
-        download path (FLUX.3 is behind a HF license gate).
+        Accepts both the classic diffusers layout (``transformer/`` + ``vae/`` +
+        ``text_encoder/``) and the single-file modular layout (``model.safetensors``
+        + ``manifest.json``) — the loader detects which. ``token`` enables the
+        gated download path (FLUX.3 is behind a HF license gate).
         """
         from darlun.engine import loader
 
@@ -119,12 +119,67 @@ class DarlunFlux3Pipeline:
             model_dir,
             device=device, dtype=dtype, ram_budget_bytes=ram_budget_bytes, stream=stream,
         )
-        vae = loader.load_flux3_vae(model_dir, device=device, dtype=dtype)
+        # the FLUX.3 recipe runs the VAE in fp32 (root config vae.dtype=float32)
+        vae = loader.load_flux3_vae(model_dir, device=device, dtype=torch.float32)
 
         schedule = Flux3Schedule()  # constant shift 6.93
         pipe = cls(transformer, text_encoder, vae, schedule=schedule, device=device,
                    flow_map=transformer.flow_map)
+        # free the text encoder's ~8 GB tower at idle (only needed during prompt
+        # encoding; _onload_text_encoder re-loads it on demand) — same pattern as
+        # the Qwen pipeline, keeps peak VRAM during denoise to the transformer.
+        pipe._offload_text_encoder()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
         return pipe
+
+    # -- text-encoder placement ------------------------------------------------
+
+    def _onload_text_encoder(self):
+        """Move the TE's resident (non-meta) params back to the compute device.
+        The streamed layers are materialized per-block by the streamer hooks."""
+        for p in self.text_encoder.model.parameters():
+            if not p.is_meta and p.device.type == "cpu":
+                p.data = p.data.to(self.device)
+
+    def _offload_text_encoder(self):
+        """Free the TE's resident VRAM (~8 GB tower) after encoding — it is not
+        needed again until the next prompt."""
+        for p in self.text_encoder.model.parameters():
+            if not p.is_meta and p.device.type == "cuda":
+                p.data = p.data.detach().cpu()
+        streamer = getattr(self.text_encoder.model, "_streamer", None)
+        if streamer is not None:
+            streamer.release_resident_refs()
+
+    def memory_report(self) -> dict:
+        """Engine memory breakdown for the dashboard (VRAM pinned/resident,
+        RAM cache, disk I/O) — mirrors the Qwen pipeline's report shape."""
+        report = {
+            "vram_allocated_bytes": 0,
+            "pinned_blocks": 0, "total_blocks": 0,
+            "pinned_bytes": 0, "resident_bytes": 0, "streamed_bytes": 0,
+            "ram_cache_bytes": 0, "ram_cache_budget": 0,
+            "ram_hits": 0, "ram_misses": 0, "bytes_read": 0,
+        }
+        if torch.cuda.is_available():
+            report["vram_allocated_bytes"] = torch.cuda.memory_allocated()
+        streamer = getattr(self.transformer, "_streamer", None)
+        if streamer is not None:
+            report["pinned_blocks"] = getattr(streamer, "pin_blocks", 0)
+            report["total_blocks"] = report["pinned_blocks"] + len(getattr(streamer, "_specs", {}))
+            report["pinned_bytes"] = streamer.pinned_param_bytes()
+            report["resident_bytes"] = streamer.resident_param_bytes()
+            report["streamed_bytes"] = streamer.streamed_param_bytes()
+            seeker = getattr(streamer, "seeker", None)
+            if seeker is not None and hasattr(seeker, "cache_stats"):
+                cs = seeker.cache_stats()
+                report["ram_cache_bytes"] = cs.get("bytes", 0)
+                report["ram_cache_budget"] = cs.get("budget", 0)
+                report["ram_hits"] = cs.get("hits", 0)
+                report["ram_misses"] = cs.get("misses", 0)
+                report["bytes_read"] = cs.get("bytes_read", 0)
+        return report
 
     # -- postprocess -----------------------------------------------------------
 
@@ -167,8 +222,11 @@ class DarlunFlux3Pipeline:
         enc_dtype = next(self.transformer.parameters()).dtype
         if progress_cb:
             progress_cb("encoding", 0, 1)
+        self._onload_text_encoder()
         prompt_embeds = self.text_encoder.encode_prompt(prompt).to(device=device, dtype=enc_dtype)
         txt_ids = _prepare_text_ids(prompt_embeds).to(device)
+        # the text encoder is done for this generation — free its ~8 GB tower
+        self._offload_text_encoder()
 
         # 2. initial latents: packed noise in token space, CPU-generator (repro)
         num_channels_latents = self.transformer.in_channels

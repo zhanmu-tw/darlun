@@ -31,6 +31,8 @@ def _detect_family(model_dir: Path) -> str:
     if not cfg_path.exists():
         raise SystemExit(f"not a model directory (no transformer/config.json): {model_dir}")
     cls = json.loads(cfg_path.read_text()).get("_class_name", "")
+    if "Flux3Transformer" in cls or "Flux3" in cls:
+        return "flux3"
     if "QwenImage21" in cls:
         return "qwen_image21"
     if "QwenImage" in cls:
@@ -175,6 +177,15 @@ def main(argv: list[str] | None = None) -> int:
             te_quant=args.te_quant,
             prewarm_te=args.prewarm_te,
             te_prewarm_headroom_gb=args.te_prewarm_headroom_gb,
+        )
+    elif family == "flux3":
+        from darlun.engine.flux3_pipeline import DarlunFlux3Pipeline
+
+        pipeline = DarlunFlux3Pipeline.from_pretrained(
+            str(args.model_dir),
+            device=device, dtype=dtype,
+            vram_budget_gb=args.vram_budget_gb, ram_budget_gb=args.ram_budget_gb,
+            stream=not args.no_stream,
         )
     else:
         from darlun.engine.qwen_image_pipeline import DarlunQwenImagePipeline

@@ -22,6 +22,7 @@ from darlun.setup import (
     assess_requirements,
     detect_hardware,
     detect_nvme,
+    download_flux3,
     download_model,
     get_model,
     is_model_downloaded,
@@ -75,9 +76,10 @@ def cmd_check(catalog) -> int:
     print(f"  Disk: {hw.disk_free_gb:.0f} GB free")
     print("── Models ────────────────────────────────────────────────")
     for m in catalog["models"]:
-        if m.get("status", "").startswith("ready"):
+        if m.get("status") in ("ready", "engine-ready"):
             q = m.get("quants", [])
-            print(f"  {m['id']}: {len(q)} quants, {q[0]['gb'] if q else '?'}-{q[-1]['gb'] if q else '?'} GB")
+            tag = "" if m.get("status") == "ready" else " (preview)"
+            print(f"  {m['id']}{tag}: {len(q)} quants, {q[0]['gb'] if q else '?'}-{q[-1]['gb'] if q else '?'} GB")
 
     # requirements for the primary model at its recommended quant — the info a
     # user needs before committing to a download (no prompts, read-only)
@@ -125,8 +127,11 @@ def cmd_setup(args, catalog) -> int:
     if gpu_idx is not None:
         print(f"Using {hw.gpus[gpu_idx].describe()}")
 
-    # model selection
+    # model selection — "ready" models are the primary recommendations; an
+    # "engine-ready" model (ported + golden-verified on the core modules but not
+    # yet end-to-end) is selectable with a preview tag.
     ready = [m for m in catalog["models"] if m.get("status") == "ready"]
+    selectable = [m for m in catalog["models"] if m.get("status") in ("ready", "engine-ready")]
     model = None
     if args.model:
         model = get_model(catalog, args.model)
@@ -135,11 +140,12 @@ def cmd_setup(args, catalog) -> int:
     else:
         print("\n── Model ────────────────────────────────────────────────")
         options = []
-        for m in ready:
+        for m in selectable:
             qs = m.get("quants", [])
             rng = f"{qs[-1]['gb']:.1f}-{qs[0]['gb']:.1f} GB" if qs else "?"
-            options.append(f"{m['display']} — {m.get('summary', '')} · {len(qs)} quants ({rng})")
-        model = ready[_pick("Model", options, 0)]
+            tag = "" if m.get("status") == "ready" else " · preview (not end-to-end golden)"
+            options.append(f"{m['display']} — {m.get('summary', '')} · {len(qs)} quants ({rng}){tag}")
+        model = selectable[_pick("Model", options, 0)]
 
     # quant selection — the ladder IS the chooser; the recommendation is the
     # default index. Enter = recommended, or type an index to pick a quant.
@@ -197,12 +203,19 @@ def cmd_setup(args, catalog) -> int:
         print(f"── Model already downloaded at {target}")
     else:
         print(f"── Download ── {model['display']} → {target}")
-        print(f"  transformer: {quant['file']} ({quant['gb']:.1f} GB) from {model['sources']['transformer']}")
-        print(f"  + text_encoder/vae/processor/scheduler from {model['sources']['text_encoder']}")
+        if model.get("family") == "flux3":
+            print(f"  checkpoint: {model['sources']['checkpoint']} (gated — FLUX.3 Kommunity License)")
+            print("  requires `huggingface-cli login` with a token that has accepted the license")
+        else:
+            print(f"  transformer: {quant['file']} ({quant['gb']:.1f} GB) from {model['sources']['transformer']}")
+            print(f"  + text_encoder/vae/processor/scheduler from {model['sources']['text_encoder']}")
         if not args.yes and _ask("Download now?", "y").lower() not in ("y", "yes", ""):
             print("skipping download (re-run to download).")
         else:
-            download_model(model, quant, target)
+            if model.get("family") == "flux3":
+                download_flux3(model, target)
+            else:
+                download_model(model, quant, target)
             # huggingface_hub renders live progress bars; on completion it can
             # leave the cursor on a half-cleared line, so the interface/port
             # prompts printed next would overlap the bar. Force a fresh line.

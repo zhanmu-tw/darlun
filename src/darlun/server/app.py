@@ -175,6 +175,16 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
                         output_type="pil",
                         progress_cb=progress_cb,
                     )
+                elif family == "flux3":
+                    # distilled FLUX.3 samples without CFG — no cfg_scale/negative
+                    images = pipeline.generate(
+                        params["prompt"],
+                        height=height, width=width,
+                        num_inference_steps=params.get("steps") or default_steps,
+                        seed=gen_seed,
+                        output_type="pil",
+                        progress_cb=progress_cb,
+                    )
                 else:  # legacy qwen_image family
                     images = pipeline.generate(
                         params["prompt"],
