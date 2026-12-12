@@ -192,6 +192,145 @@ def test_system_endpoint_filters_to_active_gpu():
     assert [g["index"] for g in shown] == [0]  # only the card the engine uses
 
 
+class StubEditPipeline(StubPipeline):
+    """Edit-capable stub: records the decoded reference images it receives."""
+
+    def __init__(self):
+        super().__init__()
+        self.edit_calls = []
+
+    def edit(self, prompt, images, *, height, width, num_inference_steps,
+             seed, output_type, progress_cb=None):
+        self.edit_calls.append(dict(prompt=prompt, n_images=len(images),
+                                    height=height, width=width, seed=seed,
+                                    sizes=[im.size for im in images]))
+        if progress_cb:
+            progress_cb("denoising", 0, num_inference_steps)
+        w = width or 64
+        h = height or 64
+        img = Image.new("RGB", (w, h), (0, 255, 0))
+        return [img] if output_type == "pil" else img
+
+
+def _png_b64(size=(32, 48), color=(255, 0, 0)) -> str:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+@pytest.fixture()
+def edit_client():
+    from fastapi.testclient import TestClient
+
+    stub = StubEditPipeline()
+    app = create_app(stub, "edit-stub", family="flux3", default_steps=4)
+    return TestClient(app), stub
+
+
+def test_edit_capability_advertised(edit_client):
+    c, _ = edit_client
+    assert "edit" in c.get("/health").json()["capabilities"]
+    assert "edit" in c.get("/v1/models").json()["data"][0]["capabilities"]
+
+
+def test_sync_edit_openai_shape(edit_client):
+    c, stub = edit_client
+    r = c.post("/v1/images/edits", json={"prompt": "add blue flowers", "images": [_png_b64()]})
+    assert r.status_code == 200
+    body = r.json()
+    img = Image.open(io.BytesIO(base64.b64decode(body["data"][0]["b64_json"])))
+    assert img.format == "PNG"
+    call = stub.edit_calls[0]
+    assert call["prompt"] == "add blue flowers" and call["n_images"] == 1
+    # size defaults to the reference size (W=32, H=48), not 1024
+    assert call["height"] is None and call["width"] is None
+    assert call["sizes"] == [(32, 48)]
+
+
+def test_edit_size_override_and_seed(edit_client):
+    c, stub = edit_client
+    r = c.post("/v1/images/edits", json={
+        "prompt": "x", "images": [_png_b64()], "size": "64x64", "seed": 9})
+    assert r.status_code == 200
+    call = stub.edit_calls[0]
+    assert (call["height"], call["width"]) == (64, 64) and call["seed"] == 9
+
+
+def test_async_edit_job_flow(edit_client):
+    c, _ = edit_client
+    r = c.post("/v1/images/edits/jobs", json={"prompt": "remove the woman", "images": [_png_b64()]})
+    assert r.status_code == 202
+    job_id = r.json()["job_id"]
+    for _ in range(100):
+        status = c.get(f"/v1/images/jobs/{job_id}").json()
+        if status["status"] in ("succeeded", "failed"):
+            break
+        time.sleep(0.02)
+    assert status["status"] == "succeeded"
+    assert status["kind"] == "edit"
+    # base64 payloads never appear in the status payload; only the count does
+    assert "images" not in status["params"]
+    assert status["params"]["n_images"] == 1
+    img = Image.open(io.BytesIO(base64.b64decode(status["result_b64"][0])))
+    assert img.format == "PNG"
+
+
+def test_edit_rejects_bad_requests(edit_client):
+    c, _ = edit_client
+    # empty image list / too many images
+    assert c.post("/v1/images/edits", json={"prompt": "x", "images": []}).status_code == 400
+    too_many = c.post("/v1/images/edits", json={"prompt": "x", "images": ["AAA"] * 11})
+    assert too_many.status_code == 400 and "11" in too_many.json()["detail"]
+    # not an image
+    bad = c.post("/v1/images/edits", json={"prompt": "x", "images": ["bm90IGltYWdl"]})
+    assert bad.status_code == 400 and "not a readable image" in bad.json()["detail"]
+    # over-cap output size (same ceiling as generations)
+    big = c.post("/v1/images/edits", json={"prompt": "x", "images": [_png_b64()], "size": "4096x4096"})
+    assert big.status_code == 400 and "4096" in big.json()["detail"]
+
+
+def test_edit_rejected_on_t2i_only_model(client):
+    c, _ = client  # StubPipeline has no edit() -> capabilities [t2i]
+    assert "edit" not in c.get("/health").json()["capabilities"]
+    r = c.post("/v1/images/edits", json={"prompt": "x", "images": [_png_b64()]})
+    assert r.status_code == 400 and "does not support editing" in r.json()["detail"]
+    rj = c.post("/v1/images/edits/jobs", json={"prompt": "x", "images": [_png_b64()]})
+    assert rj.status_code == 400
+
+
+def test_edit_accepts_data_url_images(edit_client):
+    c, stub = edit_client
+    data_url = "data:image/png;base64," + _png_b64()
+    r = c.post("/v1/images/edits", json={"prompt": "x", "images": [data_url]})
+    assert r.status_code == 200
+    assert stub.edit_calls[0]["n_images"] == 1
+
+
+def test_dashboard_shows_edit_form(edit_client):
+    c, _ = edit_client
+    r = c.get("/dashboard")
+    assert 'data-tab="edit"' in r.text and "/v1/images/edits/jobs" in r.text
+
+
+def test_failed_edit_job_surfaces_error():
+    from fastapi.testclient import TestClient
+
+    class FailEdit:
+        def edit(self, prompt, images, **kwargs):
+            raise RuntimeError("boom: cuda out of memory")
+
+    app = create_app(FailEdit(), "m", family="flux3")
+    c = TestClient(app)
+    job_id = c.post("/v1/images/edits/jobs", json={"prompt": "x", "images": [_png_b64()]}).json()["job_id"]
+    for _ in range(200):
+        st = c.get(f"/v1/images/jobs/{job_id}").json()
+        if st["status"] == "failed":
+            break
+        time.sleep(0.02)
+    assert st["status"] == "failed"
+    assert "boom: cuda out of memory" in st["error"]
+
+
 def test_unknown_job_404(client):
     c, _ = client
     assert c.get("/v1/images/jobs/nope").status_code == 404

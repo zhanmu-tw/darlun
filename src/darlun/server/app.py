@@ -77,6 +77,61 @@ class GenRequest(BaseModel):
     cfg_scale: float | None = None
 
 
+class EditRequest(BaseModel):
+    """Instruction-based image editing (i2i) request body.
+
+    ``images``: one or more PNG/JPEG images as base64 strings (``data:`` URL
+    prefixes are accepted and stripped). The ``prompt`` is the edit
+    instruction ("add blue flowers to this image"). No ``negative_prompt`` /
+    ``cfg_scale``: the edit path runs on distilled no-CFG models (FLUX.3).
+    ``size`` is optional — it defaults to the (first) reference's size.
+    """
+
+    prompt: str
+    images: list[str]
+    model: str | None = None
+    size: str | None = None
+    n: int = 1
+    seed: int | None = None
+    steps: int | None = None
+
+
+# Edit-input guardrails (DoS surface: decode + VAE encode cost per reference).
+MAX_EDIT_IMAGES = 10                 # FLUX.3 supports up to 10 references
+MAX_EDIT_IMAGE_BYTES = 20 * 1024 * 1024
+
+
+def _decode_image_b64(data: str):
+    """base64 (with optional data-URL prefix) -> PIL.Image (ValueError on
+    anything that isn't a decodable image)."""
+    import base64 as _b64
+    import io as _io
+
+    from PIL import Image
+
+    if data.startswith("data:"):
+        _, _, data = data.partition(",")
+    try:
+        raw = _b64.b64decode(data, validate=True)
+    except Exception as exc:
+        raise ValueError(f"image is not valid base64: {exc}") from exc
+    if len(raw) > MAX_EDIT_IMAGE_BYTES:
+        raise ValueError(f"image is {len(raw)} bytes, over the {MAX_EDIT_IMAGE_BYTES} byte limit")
+    try:
+        return Image.open(_io.BytesIO(raw))
+    except Exception as exc:
+        raise ValueError(f"not a readable image: {exc}") from exc
+
+
+def _capabilities_for(family: str, pipeline) -> list[str]:
+    """Advertised capabilities: the catalog vocabulary (t2i/edit), with the
+    edit flag following the loaded pipeline's actual `edit()` entry point."""
+    caps = ["t2i"]
+    if callable(getattr(pipeline, "edit", None)):
+        caps.append("edit")
+    return caps
+
+
 class _SuppressCancelledMiddleware:
     """Swallow the CancelledError raised by Starlette's SSE `listen_for_disconnect`
     task when uvicorn force-cancels on graceful-shutdown timeout. Without this,
@@ -101,7 +156,8 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
                system_info: Any = None, model_dir: Any = None,
                active_gpu: int | None = None,
                default_negative_prompt: str | None = None,
-               max_dimension: int = DEFAULT_MAX_DIMENSION) -> Any:
+               max_dimension: int = DEFAULT_MAX_DIMENSION,
+               capabilities: list[str] | None = None) -> Any:
     """Build the FastAPI app around a loaded pipeline.
 
     ``system_info``: optional zero-arg callable returning a dict of GPU/RAM
@@ -109,9 +165,15 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
     ``model_dir``: optional Path to the model directory (for its on-disk size).
     ``active_gpu``: optional CUDA index the engine runs on — the dashboard only
     shows that GPU (co-tenant cards we aren't using are noise).
+    ``capabilities``: advertised model capabilities (catalog vocabulary:
+    ``t2i``, ``edit``); by default derived from the pipeline (edit iff it
+    exposes an ``edit()`` entry point).
     """
     from fastapi import FastAPI, HTTPException
     from fastapi.responses import HTMLResponse, StreamingResponse
+
+    capabilities = list(capabilities) if capabilities is not None else _capabilities_for(family, pipeline)
+    can_edit = "edit" in capabilities
 
     def _dir_size(path) -> int:
         if path is None:
@@ -164,6 +226,22 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
         with _torch.no_grad():  # inference: never build an autograd graph
             for i in range(params.get("n", 1)):
                 gen_seed = None if seed is None else seed + i
+                if kind == "edit":
+                    # instruction editing (FLUX.3): references arrive as base64
+                    # in the job params, decode once per image request
+                    refs = [_decode_image_b64(b) for b in params["images"]]
+                    size = params.get("size")
+                    images = pipeline.edit(
+                        params["prompt"], refs,
+                        height=height if size else None,
+                        width=width if size else None,
+                        num_inference_steps=params.get("steps") or default_steps,
+                        seed=gen_seed,
+                        output_type="pil",
+                        progress_cb=progress_cb,
+                    )
+                    results.extend(_png_b64(images))
+                    continue
                 if family == "qwen_image21":
                     images = pipeline.generate(
                         params["prompt"],
@@ -258,13 +336,15 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
             "status": "ok",
             "model": model_name,
             "family": family,
+            "capabilities": capabilities,
             "queued": sum(1 for j in manager.recent(1000) if j.status == "queued"),
             "running": sum(1 for j in manager.recent(1000) if j.status == "running"),
         }
 
     @app.get("/v1/models")
     def models():
-        return {"object": "list", "data": [{"id": model_name, "object": "model", "owned_by": "darlun"}]}
+        return {"object": "list", "data": [{"id": model_name, "object": "model", "owned_by": "darlun",
+                                            "capabilities": capabilities}]}
 
     @app.get("/v1/system")
     def system():
@@ -300,6 +380,50 @@ def create_app(pipeline, model_name: str, *, default_steps: int = 40,
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         job = manager.submit("generation", req.model_dump(exclude_none=True))
+        return {"job_id": job.id, "status": job.status}
+
+    def _validate_edit(req: EditRequest) -> None:
+        """Up-front checks so bad requests fail with 400 at submit, not as a
+        failed job: capability, image count, decodability, output size."""
+        if not can_edit:
+            raise HTTPException(
+                status_code=400,
+                detail=f"model {model_name} does not support editing (capabilities: {capabilities})",
+            )
+        if not 1 <= len(req.images) <= MAX_EDIT_IMAGES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"images must hold 1..{MAX_EDIT_IMAGES} base64 images, got {len(req.images)}",
+            )
+        for img in req.images:
+            try:
+                _decode_image_b64(img)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            _validate_size(req.size, max_dimension)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/v1/images/edits")
+    def images_edits(req: EditRequest):
+        """Instruction-based image editing (sync). OpenAI's /edits is multipart
+        form-data; we use the JSON/jobs idiom of this server instead (base64
+        images), matching /v1/images/generations."""
+        _validate_edit(req)
+        job = manager.wait_sync("edit", req.model_dump(exclude_none=True), timeout=1800)
+        if job.status != "succeeded":
+            raise HTTPException(status_code=500, detail=job.error or job.status)
+        return {
+            "created": int(job.created),
+            "model": model_name,
+            "data": [{"b64_json": b} for b in job.result_b64],
+        }
+
+    @app.post("/v1/images/edits/jobs", status_code=202)
+    def submit_edit_job(req: EditRequest):
+        _validate_edit(req)
+        job = manager.submit("edit", req.model_dump(exclude_none=True))
         return {"job_id": job.id, "status": job.status}
 
     @app.get("/v1/images/jobs/{job_id}")
@@ -487,6 +611,7 @@ pre.code{background:var(--darlun-code-bg);border:1px solid var(--darlun-line);bo
   <span class="darlun-header__brand">Darlun</span>
   <nav class="darlun-tabs">
     <button class="darlun-tab active" data-tab="generate">Generate</button>
+    <button class="darlun-tab" data-tab="edit" id="edit-tab" style="display:none">Edit</button>
     <button class="darlun-tab" data-tab="about">About</button>
   </nav>
   <span class="darlun-header__spacer"></span>
@@ -564,6 +689,22 @@ pre.code{background:var(--darlun-code-bg);border:1px solid var(--darlun-line);bo
   </div>
 </div>
 </div>
+<div id="tab-edit" class="tabcontent">
+<div class="monitor">
+  <form class="darlun-card gen-form" id="editform">
+    <span class="card-title">Edit (image-to-image)</span>
+    <p class="muted" style="margin:0;font-size:var(--darlun-fs-sm)">Describe the change — e.g. “add blue flowers to this image”. One reference is kept whole; several share a grid.</p>
+    <textarea class="darlun-input" id="edit-prompt" rows="2" placeholder="Edit instruction…"></textarea>
+    <input class="darlun-input" id="edit-files" type="file" accept="image/*" multiple style="padding:11px 14px">
+    <div id="edit-previews" style="display:flex;gap:8px;flex-wrap:wrap"></div>
+    <div class="gen-bar">
+      <input class="darlun-input" id="edit-size" placeholder="size (default: reference)">
+      <span class="spacer"></span>
+      <button class="darlun-btn darlun-btn--primary" type="submit">Apply edit</button>
+    </div>
+  </form>
+</div>
+</div>
 <div id="tab-about" class="tabcontent">
 <div class="monitor">
   <div class="darlun-card about">
@@ -583,7 +724,9 @@ pre.code{background:var(--darlun-code-bg);border:1px solid var(--darlun-line);bo
         <h3>Endpoints</h3>
         <ul class="ep">
           <li><code>POST /v1/images/generations</code> — OpenAI-compatible (sync)</li>
+          <li><code>POST /v1/images/edits</code> — instruction editing (sync; needs an edit-capable model)</li>
           <li><code>POST /v1/images/jobs</code> — async, returns <code>{"job_id"}</code></li>
+          <li><code>POST /v1/images/edits/jobs</code> — async edit (<code>{"prompt", "images":[b64]}</code>)</li>
           <li><code>GET /v1/images/jobs/{id}</code> — status + result</li>
           <li><code>GET /v1/images/jobs/{id}/download</code> — PNG file</li>
           <li><code>GET /v1/models</code> · <code>/health</code> · <code>/v1/system</code></li>
@@ -601,7 +744,12 @@ curl -X POST http://HOST:8081/v1/images/jobs \
   -H 'Content-Type: application/json' \
   -d '{"prompt": "a tiny orange cat on a windowsill", "seed": 42}'
 curl http://HOST:8081/v1/images/jobs/JOB_ID          # -> status + result_b64
-curl http://HOST:8081/v1/images/jobs/JOB_ID/download -o cat.png</pre>
+curl http://HOST:8081/v1/images/jobs/JOB_ID/download -o cat.png
+
+# edit an image (edit-capable models; see /v1/models capabilities)
+curl -X POST http://HOST:8081/v1/images/edits \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt": "add blue flowers to this image", "images": ["<base64 png>"]}'</pre>
     <h3>Parameters</h3>
     <table class="darlun-table">
       <tr><th>param</th><th>type</th><th>default</th><th>notes</th></tr>
@@ -612,6 +760,7 @@ curl http://HOST:8081/v1/images/jobs/JOB_ID/download -o cat.png</pre>
       <tr><td><code>steps</code></td><td>int</td><td>40</td><td>denoise steps (fewer = faster)</td></tr>
       <tr><td><code>negative_prompt</code></td><td>string</td><td>—</td><td>what to avoid</td></tr>
       <tr><td><code>cfg_scale</code></td><td>float</td><td>1.0</td><td>classifier-free guidance</td></tr>
+      <tr><td><code>images</code></td><td>string[]</td><td>—</td><td>edit jobs: base64 reference images (1..10)</td></tr>
     </table>
   </div>
 </div>
@@ -628,6 +777,8 @@ const gbFmt = b => (b/1e9).toFixed(2)+' GB';
 function renderHeader(h){
   $('model').textContent = h.model;
   $('model').title = h.model+' · '+h.family;
+  const canEdit = (h.capabilities||[]).includes('edit');
+  $('edit-tab').style.display = canEdit ? '' : 'none';
 }
 function renderState(jobs){
   const run = jobs.find(j=>j.status==='running');
@@ -685,9 +836,10 @@ function renderJobs(jobs){
       const now = Date.now()/1000;
       const live = (running && j.started) ? `${(now-j.started).toFixed(0)}s` : ((j.started&&j.finished) ? (j.finished-j.started).toFixed(1) : '—');
       const pill = running ? '<span class="run-pill">Generating</span>' : '';
+      const kindPill = j.kind==='edit' ? '<span class="run-pill" style="background:var(--darlun-accent-tint);color:var(--darlun-accent-text)">edit</span>' : '';
       const err = j.error ? `<div class="err">${j.error.replace(/</g,'&lt;')}</div>` : '';
       const dl = (j.result_b64&&j.result_b64[0]) ? `<a class="dl" href="${dlHref}">↓ download</a>` : '';
-      return `<tr><td>${img}</td><td class="muted">${j.id.slice(0,8)}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${pill}${err}${dl}</td><td>${live}</td></tr>`;
+      return `<tr><td>${img}</td><td class="muted">${j.id.slice(0,8)}</td><td>${(j.params.prompt_preview||'').replace(/</g,'&lt;')}${kindPill}${pill}${err}${dl}</td><td>${live}</td></tr>`;
     }).join('')+'</table>';
 }
 function renderMemory(e){
@@ -715,8 +867,7 @@ function closeLightbox(){
 }
 document.addEventListener('keydown', e=>{ if(e.key==='Escape') closeLightbox(); });
 document.querySelectorAll('.darlun-tab').forEach(t=>t.addEventListener('click', ()=>showTab(t.dataset.tab)));
-document.getElementById('genform').onsubmit = async (e)=>{
-  e.preventDefault();
+document.getElementById('genform').onsubmit = async (e)=>{  e.preventDefault();
   const body = {prompt: document.getElementById('prompt').value};
   const size = document.getElementById('size').value.trim();
   if(size) body.size = size;
@@ -727,6 +878,46 @@ document.getElementById('genform').onsubmit = async (e)=>{
     document.getElementById('prompt').value='';
     // show the new job immediately instead of waiting for the next SSE tick
     fetch('/v1/images/jobs?limit=20').then(x=>x.json()).then(j=>renderJobs(j.jobs||[]));
+  } else {
+    let msg = 'submit failed: '+r.status;
+    try { const e = await r.json(); if(e.detail) msg = e.detail; } catch(_){}
+    alert(msg);
+  }
+};
+// --- edit tab: files -> base64 -> POST /v1/images/edits/jobs ---
+function readFileB64(file){
+  return new Promise((res, rej)=>{
+    const r = new FileReader();
+    r.onload = ()=> res(String(r.result).split(',',2)[1]);  // strip data-URL prefix
+    r.onerror = rej;
+    r.readAsDataURL(file);
+  });
+}
+document.getElementById('edit-files').addEventListener('change', (e)=>{
+  const box = document.getElementById('edit-previews');
+  box.innerHTML = '';
+  for(const f of e.target.files){
+    const img = document.createElement('img');
+    img.className = 'thumb';
+    img.src = URL.createObjectURL(f);
+    box.appendChild(img);
+  }
+});
+document.getElementById('editform').onsubmit = async (e)=>{
+  e.preventDefault();
+  const files = document.getElementById('edit-files').files;
+  if(!files.length){ alert('choose at least one image'); return; }
+  const images = await Promise.all([...files].map(readFileB64));
+  const body = {prompt: document.getElementById('edit-prompt').value, images};
+  const size = document.getElementById('edit-size').value.trim();
+  if(size) body.size = size;
+  const r = await fetch('/v1/images/edits/jobs',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  if(r.ok){
+    document.getElementById('edit-prompt').value='';
+    document.getElementById('edit-files').value='';
+    document.getElementById('edit-previews').innerHTML='';
+    fetch('/v1/images/jobs?limit=20').then(x=>x.json()).then(j=>renderJobs(j.jobs||[]));
+    showTab('generate');
   } else {
     let msg = 'submit failed: '+r.status;
     try { const e = await r.json(); if(e.detail) msg = e.detail; } catch(_){}

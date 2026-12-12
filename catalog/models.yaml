@@ -144,9 +144,12 @@ models:
   #    needs `huggingface-cli login` + accepted FLUX.3 Kommunity License. ──────
   - id: flux-3-image-klein
     display: "FLUX.3 Image Klein"
-    summary: "distilled · 16 steps · no CFG · editing + multi-ref + layout"
+    summary: "distilled · 16 steps · no CFG · instruction editing + multi-ref"
     family: flux3
-    capabilities: [t2i, i2i, layout]
+    # vocabulary: t2i | edit — advertised only when the engine method exists AND
+    # the T1 oracle test is green (edit: tests/t1_arch/test_flux3_edit.py).
+    # layout conditioning is not implemented yet; it stays out until verified.
+    capabilities: [t2i, edit]
     status: ready
     sources:
       # classic diffusers layout (transformer/ + vae/ + text_encoder/) inside the

@@ -2,9 +2,12 @@
 
 Mirrors diffusers ``main`` ``Flux3DistilledModularPipeline`` (the step-distilled
 klein checkpoint, 16 steps, no CFG) and the base ``Flux3ModularPipeline`` (50
-steps + CFG) for batch size 1, TEXT-TO-IMAGE first (image-to-image with
-reference tokens lands later — the transformer already supports
-``image_cond_*``, proven bit-exact in the T1 oracle tests).
+steps + CFG) for batch size 1. TEXT-TO-IMAGE plus IMAGE-TO-IMAGE (``edit``):
+reference images are VAE-encoded, patch-packed, BN-normalized, and passed to the
+transformer as ``image_cond_*`` tokens with negative-L position ids — the
+bit-exact-verified transformer path (T1 ``test_forward_image_cond_bit_exact``).
+Reference preprocessing is our own port of ``Flux3ImageProcessor``
+(``engine/image_utils.py``, T1-verified bit-exact vs the oracle class).
 
 Recipe (diffusers modular_pipelines/flux3/{before_denoise,denoise,decoders}.py):
 
@@ -14,6 +17,12 @@ Recipe (diffusers modular_pipelines/flux3/{before_denoise,denoise,decoders}.py):
   schedule (constant shift 6.93, no terminal stretch) -> denoise loop (velocity
   in [0,1] flow timestep; the distilled flow-map also passes target_timestep) ->
   unpack -> BN denorm -> unpatchify -> VAE decode -> postprocess.
+
+  edit(): each reference PIL image -> preprocess (fill = canvas + reflect pad
+  for one image; crop = downsize + shared grid for several) -> VAE encode (fp32,
+  mode) -> patchify -> (lat - bn_mean) / bn_std -> cond tokens + cond ids
+  (l_coord = -(1 + index)); the output defaults to the reference's canvas (or
+  grid) size and is cropped back to the reference box for fill mode.
 
 Seeding contract: ``seed`` creates a CPU generator; noise is drawn on CPU in
 float32 and moved to the device (diffusers ``randn_tensor`` CPU-generator path),
@@ -193,7 +202,7 @@ class DarlunFlux3Pipeline:
         images = (images * 255).round().astype("uint8")
         return [Image.fromarray(img) for img in images]
 
-    # -- main entry (T2I) -------------------------------------------------------
+    # -- main entry (T2I / edit) --------------------------------------------------
 
     @torch.inference_mode()
     def generate(
@@ -216,19 +225,131 @@ class DarlunFlux3Pipeline:
         multiple_of = self.vae.vae_scale_factor * 2  # VAE downsample x 2x2 patch (16)
         if height % multiple_of != 0 or width % multiple_of != 0:
             raise ValueError(f"height/width must be divisible by {multiple_of}; got {height}x{width}")
-        device = self.device
 
         # 1. text embeds (the compute dtype follows the transformer)
         enc_dtype = next(self.transformer.parameters()).dtype
         if progress_cb:
             progress_cb("encoding", 0, 1)
         self._onload_text_encoder()
-        prompt_embeds = self.text_encoder.encode_prompt(prompt).to(device=device, dtype=enc_dtype)
-        txt_ids = _prepare_text_ids(prompt_embeds).to(device)
+        prompt_embeds = self.text_encoder.encode_prompt(prompt).to(device=self.device, dtype=enc_dtype)
+        txt_ids = _prepare_text_ids(prompt_embeds).to(self.device)
         # the text encoder is done for this generation — free its ~8 GB tower
         self._offload_text_encoder()
 
-        # 2. initial latents: packed noise in token space, CPU-generator (repro)
+        # 2-4. denoise + decode (no reference conditioning)
+        latents = self._denoise(
+            prompt_embeds, txt_ids, height, width,
+            num_inference_steps, seed, enc_dtype, progress_cb,
+        )
+        return self._finish(latents, height, width, output_type, progress_cb=progress_cb)
+
+    @torch.inference_mode()
+    def edit(
+        self,
+        prompt: str,
+        images: list,
+        *,
+        height: int | None = None,
+        width: int | None = None,
+        num_inference_steps: int = 16,
+        seed: int | None = None,
+        output_type: Literal["pt", "pil"] = "pt",
+        progress_cb=None,
+    ) -> torch.Tensor | list:
+        """Image-to-image editing with reference image(s): ``prompt`` is the
+        edit instruction ("add blue flowers to this image"), ``images`` a list
+        of PIL images. One reference keeps itself whole (canvas + reflect pad,
+        cropped back on output); several are downsized and share a grid — the
+        oracle Flux3 recipe.
+
+        ``height``/``width`` override the output size, which defaults to the
+        (first) reference's prepared size; a given size disables the crop-back
+        (exactly like ``Flux3ImageCondInputStep``).
+        """
+        from darlun.engine import image_utils
+
+        if not images:
+            raise ValueError("edit requires at least one reference image")
+        multiple_of = self.vae.vae_scale_factor * 2
+        device = self.device
+
+        # 1. reference preprocessing (fill for one, crop for several)
+        resize_mode = "fill" if len(images) == 1 else "crop"
+        condition_images, reference_crop = image_utils.preprocess_reference_images(images, resize_mode)
+
+        # 2. reference latents: VAE encode (fp32, mode) -> patchify -> BN norm.
+        # No randomness, so the latents are step- and seed-independent.
+        vae_dtype = next(self.vae.parameters()).dtype
+        bn_mean = self.vae.bn.running_mean.view(1, -1, 1, 1).to(device, vae_dtype)
+        bn_std = torch.sqrt(self.vae.bn.running_var.view(1, -1, 1, 1) + self.vae.batch_norm_eps).to(
+            device, vae_dtype
+        )
+        from darlun.engine.models.vae.flux2_vae import patchify_latents
+
+        image_cond_latents = []
+        for img in condition_images:
+            z = self.vae.encode(img.to(device=device, dtype=vae_dtype)).mode()
+            z = patchify_latents(z)
+            image_cond_latents.append((z - bn_mean) / bn_std)
+
+        # 3. generation size defaults to the first reference's prepared size;
+        # an explicit size disables the crop-back (oracle Flux3ImageCondInputStep)
+        latent_height, latent_width = image_cond_latents[0].shape[-2:]
+        if height is not None or width is not None:
+            reference_crop = None
+        height = height or latent_height * multiple_of
+        width = width or latent_width * multiple_of
+        if height % multiple_of != 0 or width % multiple_of != 0:
+            raise ValueError(f"height/width must be divisible by {multiple_of}; got {height}x{width}")
+
+        # 4. reference tokens + position ids (negative L per reference index)
+        cond_tokens, cond_ids = [], []
+        for index, latents in enumerate(image_cond_latents):
+            h, w = latents.shape[-2:]
+            cond_tokens.append(latents.flatten(2).transpose(1, 2))
+            cond_ids.append(
+                _prepare_image_ids(h, w, self.IMAGE_ROPE_SCALE, l_coord=-(1 + index))
+            )
+        enc_dtype = next(self.transformer.parameters()).dtype
+        image_cond_hidden_states = torch.cat(cond_tokens, dim=1).to(device=device, dtype=enc_dtype)
+        image_cond_ids = torch.cat(cond_ids, dim=0).to(device)
+
+        # 5. text embeds
+        if progress_cb:
+            progress_cb("encoding", 0, 1)
+        self._onload_text_encoder()
+        prompt_embeds = self.text_encoder.encode_prompt(prompt).to(device=device, dtype=enc_dtype)
+        txt_ids = _prepare_text_ids(prompt_embeds).to(device)
+        self._offload_text_encoder()
+
+        # 6-8. denoise with conditioning + decode (crop back to the reference)
+        latents = self._denoise(
+            prompt_embeds, txt_ids, height, width,
+            num_inference_steps, seed, enc_dtype, progress_cb,
+            image_cond=(image_cond_hidden_states, image_cond_ids),
+        )
+        return self._finish(
+            latents, height, width, output_type, progress_cb=progress_cb,
+            reference_crop=reference_crop,
+        )
+
+    def _denoise(
+        self,
+        prompt_embeds: torch.Tensor,
+        txt_ids: torch.Tensor,
+        height: int,
+        width: int,
+        num_inference_steps: int,
+        seed: int | None,
+        enc_dtype: torch.dtype,
+        progress_cb=None,
+        image_cond: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        """The shared denoise loop (T2I and edit): packed noise from a CPU
+        generator (reproducible), flow-match Euler at constant shift, optional
+        ``image_cond`` reference tokens carried through every step."""
+        device = self.device
+        multiple_of = self.vae.vae_scale_factor * 2
         num_channels_latents = self.transformer.in_channels
         latent_height = height // multiple_of
         latent_width = width // multiple_of
@@ -242,10 +363,12 @@ class DarlunFlux3Pipeline:
         latents = latents.flatten(2).transpose(1, 2)  # (1, seq, 128)
         img_ids = _prepare_image_ids(latent_height, latent_width, self.IMAGE_ROPE_SCALE).to(device)
 
-        # 3. schedule (constant shift 6.93)
         timesteps, sigmas = self.schedule.set_timesteps(num_inference_steps, device=device)
 
-        # 4. denoise loop
+        cond_hidden = cond_ids = None
+        if image_cond is not None:
+            cond_hidden, cond_ids = image_cond
+
         batch_size = latents.shape[0]
         for i in range(num_inference_steps):
             if progress_cb:
@@ -263,17 +386,42 @@ class DarlunFlux3Pipeline:
                 timestep=timestep,
                 img_ids=img_ids,
                 txt_ids=txt_ids,
+                image_cond_hidden_states=cond_hidden,
+                image_cond_ids=cond_ids,
                 target_timestep=target_timestep,
             )
             latents = self.schedule.step(velocity, latents, sigmas[i], sigmas[i + 1])
+        return latents
 
-        # 5. unpack -> BN denorm -> unpatchify -> decode
+    def _finish(
+        self,
+        latents: torch.Tensor,
+        height: int,
+        width: int,
+        output_type: str,
+        progress_cb=None,
+        reference_crop: tuple[int, int, int, int] | None = None,
+    ) -> torch.Tensor | list:
+        """Shared tail: unpack -> BN denorm -> unpatchify -> VAE decode ->
+        postprocess (with the edit path's crop-back to the reference box)."""
+        from darlun.engine import image_utils
+
         if progress_cb:
             progress_cb("decoding", 1, 1)
-        batch_size, _, num_channels = latents.shape
-        latents = latents.view(batch_size, latent_height, latent_width, num_channels).permute(0, 3, 1, 2)
+        image = self._decode(latents, height, width)
+        image = image_utils.crop_reference(image, reference_crop)
+        if output_type == "pt":
+            return image
+        return self._to_pil(image)
 
+    def _decode(self, latents: torch.Tensor, height: int, width: int) -> torch.Tensor:
+        """Unpack -> BN denorm -> unpatchify -> VAE decode; (B, 3, H, W) float."""
         from darlun.engine.models.vae.flux2_vae import unpatchify_latents
+
+        batch_size, _, num_channels = latents.shape
+        latent_height = height // (self.vae.vae_scale_factor * 2)
+        latent_width = width // (self.vae.vae_scale_factor * 2)
+        latents = latents.view(batch_size, latent_height, latent_width, num_channels).permute(0, 3, 1, 2)
 
         vae_dtype = next(self.vae.parameters()).dtype
         bn_mean = self.vae.bn.running_mean.view(1, -1, 1, 1).to(latents.device, latents.dtype)
@@ -282,8 +430,4 @@ class DarlunFlux3Pipeline:
         )
         latents = latents * bn_std + bn_mean
         latents = unpatchify_latents(latents)
-        image = self.vae.decode(latents.to(vae_dtype))
-
-        if output_type == "pt":
-            return image
-        return self._to_pil(image)
+        return self.vae.decode(latents.to(vae_dtype))

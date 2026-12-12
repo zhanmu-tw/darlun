@@ -32,6 +32,13 @@ class Job:
     progress: dict | None = None  # {"phase": str, "step": int, "total": int}
 
     def to_dict(self, include_result: bool = True) -> dict:
+        # `images` carries base64 reference payloads (edit jobs): keep them out
+        # of every status/dashboard payload, expose only the count
+        params = {
+            k: v for k, v in self.params.items() if k not in ("prompt", "images")
+        } | {"prompt_preview": str(self.params.get("prompt", ""))[:60]}
+        if "images" in self.params:
+            params["n_images"] = len(self.params["images"] or [])
         d = {
             "id": self.id,
             "kind": self.kind,
@@ -39,7 +46,7 @@ class Job:
             "created": self.created,
             "started": self.started,
             "finished": self.finished,
-            "params": {k: v for k, v in self.params.items() if k != "prompt"} | {"prompt_preview": str(self.params.get("prompt", ""))[:60]},
+            "params": params,
         }
         if include_result:
             d["result_b64"] = self.result_b64
