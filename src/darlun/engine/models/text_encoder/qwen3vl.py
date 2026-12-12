@@ -108,11 +108,15 @@ class RotaryEmbedding(nn.Module):
 
     def __init__(self, head_dim: int, rope_theta: float, mrope_section: Sequence[int] = (24, 20, 20)):
         super().__init__()
-        # explicit cpu: the inv_freq buffer must survive meta-device construction
+        # explicit cpu + plain attribute (NOT a buffer): the inv_freq must survive
+        # meta-device construction AND stay fp32. A registered buffer would be
+        # cast to bf16 by ``.to(bf16)`` (as the rest of the model), rounding the
+        # RoPE frequencies — the transformers reference keeps inv_freq in fp32
+        # (``dtype=torch.float``) and only the forward's multiply casts inputs.
         inv_freq = 1.0 / (
             rope_theta ** (torch.arange(0, head_dim, 2, dtype=torch.float, device="cpu") / head_dim)
         )
-        self.register_buffer("inv_freq", inv_freq, persistent=False)
+        self.inv_freq = inv_freq
         self.mrope_section = list(mrope_section)
 
     @staticmethod
