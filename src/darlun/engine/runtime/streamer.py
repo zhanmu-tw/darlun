@@ -72,12 +72,16 @@ class NaiveBlockStreamer:
         device: str | torch.device = "cpu",
         dtype: torch.dtype = torch.float32,
         vram_budget_bytes: int | None = None,
+        fp32_key_suffixes: Sequence[str] = (),
     ):
         self.model = model
         self.seeker = seeker
         self.device = torch.device(device)
         self.dtype = dtype
         self._stream_prefixes = tuple(stream_prefixes)
+        # keys whose weights stay fp32 regardless of ``dtype`` (mirrors
+        # diffusers' ``_keep_in_fp32_modules`` — e.g. FLUX.3 QK-norms)
+        self._fp32_key_suffixes = tuple(fp32_key_suffixes)
 
         model_keys = [n for n, _ in model.named_parameters()]
         stream_keys = {k for k in model_keys if self._is_streamed(k)}
@@ -86,7 +90,7 @@ class NaiveBlockStreamer:
         # resident (non-block) tensors, alive for the streamer's lifetime
         self._resident: dict[str, torch.Tensor] = {}
         for key in resident_keys:
-            self._resident[key] = seeker.get(key, device=self.device, dtype=self.dtype)
+            self._resident[key] = seeker.get(key, device=self.device, dtype=self._dtype_for(key))
         self._place_resident()
 
         # ordered blocks (ModuleList order preserved by named_modules)
@@ -108,7 +112,7 @@ class NaiveBlockStreamer:
         self._pinned: dict[str, torch.Tensor] = {}
         for name, module in blocks[:pin_blocks]:
             for owner, pname, full_key, _meta in self._build_spec(name, module):
-                tensor = seeker.get(full_key, device=self.device, dtype=self.dtype)
+                tensor = seeker.get(full_key, device=self.device, dtype=self._dtype_for(full_key))
                 owner._parameters[pname] = nn.Parameter(tensor, requires_grad=False)
                 self._pinned[full_key] = tensor
 
@@ -129,6 +133,12 @@ class NaiveBlockStreamer:
         )
 
     # -- classification ------------------------------------------------------
+
+    def _dtype_for(self, key: str) -> torch.dtype:
+        """dtype for a weight key: fp32 for the fp32-kept suffixes, else ``self.dtype``."""
+        if self._fp32_key_suffixes and key.endswith(self._fp32_key_suffixes):
+            return torch.float32
+        return self.dtype
 
     def _is_streamed(self, key: str) -> bool:
         return any(key.startswith(p) for p in self._stream_prefixes)
@@ -188,7 +198,7 @@ class NaiveBlockStreamer:
 
     def _pre_hook(self, module, args):
         for owner, pname, full_key, _meta in self._specs[id(module)]:
-            tensor = self.seeker.get(full_key, device=self.device, dtype=self.dtype)
+            tensor = self.seeker.get(full_key, device=self.device, dtype=self._dtype_for(full_key))
             owner._parameters[pname] = nn.Parameter(tensor, requires_grad=False)
 
     def _post_hook(self, module, args, output):
@@ -240,7 +250,7 @@ class NaiveBlockStreamer:
                 t = store[key]
                 if t.device == device:
                     continue
-                moved = t.to(device=device, dtype=self.dtype)
+                moved = t.to(device=device, dtype=self._dtype_for(key))
                 store[key] = moved
                 parts = key.split(".")
                 owner = self.model

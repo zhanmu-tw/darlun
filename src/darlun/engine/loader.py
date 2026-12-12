@@ -504,6 +504,19 @@ _FLUX3_STREAM_PREFIXES = (
     "single_transformer_blocks.",
 )
 
+# diffusers Flux3Transformer2DModel declares `_keep_in_fp32_modules = ["norm_q",
+# "norm_k"]`: the QK-norms stay fp32 even when the rest of the model loads in
+# bf16 (matching the BFL implementation, which runs QK-norm + RoPE in fp32).
+_FLUX3_FP32_KEY_SUFFIXES = (".norm_q.weight", ".norm_k.weight")
+
+
+def _keep_flux3_fp32_modules(model: nn.Module) -> None:
+    """Cast the FLUX.3 QK-norm weights back to fp32 after a bf16 resident load
+    (the resident path; the streamer does it via ``fp32_key_suffixes``)."""
+    for name, param in model.named_parameters():
+        if name.endswith(_FLUX3_FP32_KEY_SUFFIXES):
+            param.data = param.data.float()
+
 
 def _flux3_component_dir(directory: Path, component: str) -> Path:
     """Classic subdirectory when present, else the single-file directory."""
@@ -569,13 +582,15 @@ def load_flux3_transformer(
     if not stream:
         model = _construct(Flux3Transformer, config, meta=False)
         seeker = _flux3_component_seeker(directory, "transformer", ram_budget_bytes)
-        return _load_resident(model, seeker).to(device=device, dtype=dtype).eval()
+        model = _load_resident(model, seeker).to(device=device, dtype=dtype).eval()
+        _keep_flux3_fp32_modules(model)
+        return model
 
     model = _construct(Flux3Transformer, config, meta=True)
     seeker = _flux3_component_seeker(directory, "transformer", ram_budget_bytes)
     streamer = NaiveBlockStreamer(
         model, seeker, stream_prefixes=_FLUX3_STREAM_PREFIXES, device=device, dtype=dtype,
-        vram_budget_bytes=vram_budget_bytes,
+        vram_budget_bytes=vram_budget_bytes, fp32_key_suffixes=_FLUX3_FP32_KEY_SUFFIXES,
     )
     streamer.model.eval()
     streamer.model._streamer = streamer
@@ -591,10 +606,12 @@ def load_flux3_vae(
     directory: str | Path,
     *,
     device: str | torch.device = "cpu",
-    dtype: torch.dtype = torch.bfloat16,
+    dtype: torch.dtype = torch.float32,
 ) -> nn.Module:
-    """Flux2VAE — always resident (standard SD KL VAE, ~168 MB bf16 at the real
-    config; the ``bn`` running stats are loaded with the rest of the state)."""
+    """Flux2VAE — always resident. The FLUX.3 recipe runs the VAE in fp32 (the
+    root config's ``vae.dtype`` is ``float32`` and the vae config sets
+    ``force_upcast``), so the default dtype is fp32 (~168 MB at the real config);
+    the ``bn`` running stats are loaded with the rest of the state."""
     from darlun.engine.models.vae.flux2_vae import Flux2VAE
 
     directory = Path(directory)
