@@ -72,7 +72,9 @@ class SdxlLightningPipeline:
         self.variant = variant or "fp16"
         self.device = torch.device(device) if device else torch.device(
             "cuda" if torch.cuda.is_available() else "cpu")
-        self.cache = EmbeddingCache()
+        # cache lives on the model device (spec §7.5: VRAM-resident) — a
+        # CPU-defaulted cache would hand CPU tensors to denoise on a hit
+        self.cache = EmbeddingCache(device=self.device)
 
         cat = load_catalog()
         entry = cat["models"][self.name]
