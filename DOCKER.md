@@ -26,7 +26,7 @@ doc lists exactly what packaging adds and the few decisions it needs.
 **Naming:** the shippable model is `sdxl-lightning` (SDXL-Lightning 4-step).
 `flux-schnell` is M3 (registry raises `EngineNotBuilt`); `sana` is stretch.
 The catalog `quality_map` maps `high → flux-schnell`, so the container must
-default `FLASH_MODEL=sdxl-lightning` explicitly — do **not** default to
+default `DARLUN_MODEL=sdxl-lightning` explicitly — do **not** default to
 `QUALITY=high` until M3 lands.
 
 ---
@@ -34,24 +34,25 @@ default `FLASH_MODEL=sdxl-lightning` explicitly — do **not** default to
 ## 1. Environment variables (the qengine-style knob)
 
 Precedence: **CLI flag > env var > default.** The entrypoint maps env → CLI
-flags, so `docker run -e FLASH_MODEL=... flash` "just works" and a bare
-`flash ...` still behaves.
+flags, so `docker run -e DARLUN_MODEL=... darlun` "just works" and a bare
+`darlun ...` still behaves. (The app is **DARLUN**; *FLASH* is the engine it
+runs. The `darlun` CLI is the user-facing command — `flash` stays as an alias.)
 
 | env | CLI | default | meaning |
 |---|---|---|---|
-| `FLASH_MODEL` | `--model` | `sdxl-lightning` | engine model (only built one today) |
-| `FLASH_VARIANT` | `--variant` | per-model (fp16) | weight variant |
-| `FLASH_QUALITY` | `--quality` | — | tier→model, used only if `FLASH_MODEL` unset |
-| `FLASH_HOST` | `--host` | `0.0.0.0` (container) | bind host |
-| `FLASH_PORT` | `--port` | `8080` | bind port |
-| `FLASH_CACHE_DIR` | — | `/models/hf` | weights cache root (the volume) |
-| `FLASH_METRICS` | `--metrics` | `/models/flash-metrics.jsonl` | JSONL metrics path |
-| `FLASH_VERIFY` | — | `1` | sha256-verify downloads |
-| `HF_TOKEN` | (huggingface_hub) | — | **optional** HF token → higher rate limits (fewer CDN stalls) + access to gated repos. Standard env var; flows through `download_model` automatically (no FLASH-specific name). |
+| `DARLUN_MODEL` | `--model` | `sdxl-lightning` | engine model (only built one today) |
+| `DARLUN_VARIANT` | `--variant` | per-model (fp16) | weight variant |
+| `DARLUN_QUALITY` | `--quality` | — | tier→model, used only if `DARLUN_MODEL` unset |
+| `DARLUN_HOST` | `--host` | `0.0.0.0` (container) | bind host |
+| `DARLUN_PORT` | `--port` | `8080` | bind port |
+| `DARLUN_CACHE_DIR` | `HF_HOME` | `/models/hf` | weights cache root (the volume); entrypoint exports it as `HF_HOME` |
+| `DARLUN_METRICS` | `--metrics` | `/models/darlun-metrics.jsonl` | JSONL metrics path |
+| `DARLUN_VERIFY` | — | `1` | sha256-verify downloads |
+| `HF_TOKEN` | (huggingface_hub) | — | **optional** HF token → higher rate limits (fewer CDN stalls) + access to gated repos. Standard env var; flows through `download_model` automatically (not a DARLUN-specific name). |
 | `CUDA_VISIBLE_DEVICES` | (torch) | host sets | GPU pinning (GPU1 on owl) |
 
-Implementation: a thin `docker/entrypoint.sh` (or a `flash serve` subcommand —
-see §5) translates these into the existing CLI/server calls. No new config
+Implementation: a thin `docker/entrypoint.sh` (or the `darlun serve` subcommand
+— see §5) translates these into the existing CLI/server calls. No new config
 system; env is read once at the boundary.
 
 ---
@@ -62,8 +63,9 @@ Weights stay **out of the image**. The image carries code + torch (~5–6 GB);
 weights land on a mounted volume on first run and persist across restarts.
 
 - `download_model()` is already idempotent — it skips files already in the HF
-  cache (`try_to_load_from_cache`). Point `HF_HOME`/`FLASH_CACHE_DIR` at the
-  volume and the first `run` downloads; subsequent runs are instant.
+  cache (`try_to_load_from_cache`). Point `HF_HOME` (the entrypoint exports
+  `DARLUN_CACHE_DIR` as `HF_HOME`) at the volume and the first run downloads;
+  subsequent runs are instant.
 - SDXL-Lightning fp16 = ~6.6 GB (17 files). FLUX (M3) would add ~13–20 GB —
   the volume strategy means the image doesn't balloon per model.
 - Rejected: pre-downloading weights into the image (giant layers, every model
@@ -79,7 +81,7 @@ Volume layout (mirrors owl's working `/opt/darlun/models/hf`):
 ```
 /models/            # volume
   hf/               # HF cache (blobs/ + snapshots/) — set HF_HOME=/models/hf
-  flash-metrics.jsonl
+  darlun-metrics.jsonl
 ```
 
 ---
@@ -116,23 +118,24 @@ size.
 
 ```
 1. mkdir -p /models
-2. resolve model = ${FLASH_MODEL:-sdxl-lightning}
-3. (download happens lazily inside the engine on first generate/health —
-   OR proactively: python -c "download_model(...)" so failures surface at
-   boot, not on first request. Recommend proactive with a clear log line.)
-4. exec flash "<serve>" --model $MODEL --variant ... --host $HOST --port $PORT
+2. export HF_HOME="${DARLUN_CACHE_DIR:-/models/hf}"   # weights cache → volume
+3. resolve model = ${DARLUN_MODEL:-sdxl-lightning}
+4. proactive download warm-up: darlun's engine downloads on init, so hit it
+   once here (python -c download_model(...)) with a clear log line, so a
+   failed/stalled pull surfaces in `docker logs` at boot — not a 503 later.
+5. exec darlun serve --model $MODEL --variant ... --host $HOST --port $PORT
 ```
 Because the engine downloads on init, a proactive warm-up step makes first-run
 download errors visible in `docker logs` instead of a 503 on the first POST.
 
 ---
 
-## 5. The `--api`-no-prompt fix (required)
+## 5. The `--api`-no-prompt fix (DONE — `1a1b275`)
 
-`cli.py` declares `prompt` as `nargs="+"`, so `flash --api` (no prompt) is a
-usage error. Fix: `nargs="*"` and validate prompt presence **only** in the
-generation path. Then `flash --api` and the entrypoint work cleanly. (Also
-consider a `flash serve` alias for readability — optional.)
+`cli.py` declared `prompt` as `nargs="+"`, so `--api` (no prompt) was a usage
+error. Fixed: `nargs="*"`, prompt validated only in the generation path, and a
+`darlun serve` alias for `darlun --api` (readable entrypoint). `flash serve`
+works too (alias). Unit-tested (`test_cli.py`).
 
 ---
 
@@ -185,15 +188,16 @@ dashboard generate round-trip).
 
 ```yaml
 services:
-  flash:
+  darlun:
     build: .
-    image: flash:dev
+    image: darlun:dev
     environment:
-      FLASH_MODEL: sdxl-lightning
-      FLASH_HOST: 0.0.0.0
-      FLASH_PORT: "8080"
+      DARLUN_MODEL: sdxl-lightning
+      DARLUN_HOST: 0.0.0.0
+      DARLUN_PORT: "8080"
+      # HF_TOKEN: hf_...        # optional: faster pulls + gated repos
     ports: ["8080:8080"]
-    volumes: ["flash-models:/models"]
+    volumes: ["darlun-models:/models"]
     deploy:
       resources:
         reservations:
@@ -202,7 +206,7 @@ services:
               device_ids: ["1"]        # GPU1 on owl; GPU0 = LLM co-tenant
               capabilities: [gpu]
 volumes:
-  flash-models:
+  darlun-models:
 ```
 `device_ids: ["1"]` keeps the engine off GPU0 (the Qwen co-tenant we must not
 disturb). On a single-GPU box, drop to `device_ids: ["0"]` or `count: all`.
@@ -211,7 +215,7 @@ disturb). On a single-GPU box, drop to `device_ids: ["0"]` or `count: all`.
 
 ## 8. Build / test checklist
 
-- [ ] `docker build -t flash:dev .`
+- [ ] `docker build -t darlun:dev .`
 - [ ] `docker compose up` → watch first-run download in `docker logs`
 - [ ] `curl :8080/health` → model, RSS within the (renegotiated) 2 GB budget
 - [ ] `curl :8080/generate -d '{"prompt":"a purple cat…","seed":42}'` → PNG
@@ -227,24 +231,29 @@ disturb). On a single-GPU box, drop to `device_ids: ["0"]` or `count: all`.
 ## 9. Decisions (locked) + implementation order
 
 **Locked:**
-1. **Dashboard:** rewire the old one (M4 path pulled forward) — see §6. Jobs +
+1. **Naming:** the app is **DARLUN** → config env vars use the `DARLUN_` prefix;
+   the `darlun` CLI is the user-facing command (`flash` stays an alias). *FLASH*
+   is the engine inside it. (`HF_TOKEN` / `HF_HOME` / `CUDA_VISIBLE_DEVICES`
+   stay as the standard upstream names.)
+2. **Dashboard:** rewire the old one (M4 path pulled forward) — see §6. Jobs +
    SSE progress + dashboard merged into the new server around `EngineHandle`.
-2. **First-run download:** at boot, logged — entrypoint warms the download so
+3. **First-run download:** at boot, logged — entrypoint warms the download so
    failures surface in `docker logs`, not a 503 on first request.
-3. **`HF_TOKEN`:** supported (optional), standard env var, flows through the
+4. **`HF_TOKEN`:** supported (optional), standard env var, flows through the
    existing download path unchanged — faster/more-reliable pulls + gated repos.
-4. **Model default:** `FLASH_MODEL=sdxl-lightning` (the only built engine).
+5. **Model default:** `DARLUN_MODEL=sdxl-lightning` (the only built engine).
    `quality=high → flux-schnell` stays unusable until M3.
-5. **Weights:** volume-mounted, not baked into the image.
+6. **Weights:** volume-mounted, not baked into the image.
 
-**Open (minor, defaults unless you object):**
-- Serve command: fix `flash --api` (prompt `nargs="*"`) — I'll also add a
-  `flash serve` alias for a readable entrypoint.
-- Torch pin: match owl exactly (`2.14.1+cu126`, diffusers `0.43.0`).
+**Done:** CLI `--api`/`serve` no-prompt fix + `serve` alias (`1a1b275`).
 
-**Implementation order** (smallest/riskiest-first):
-1. §5 CLI fix — `--api` with no prompt (+ `flash serve` alias). *unblocks entrypoint*
-2. §1 env wiring — `FLASH_*` + `HF_TOKEN` → CLI/server. *the qengine knob*
+**Open (minor):** Torch pin — match owl exactly (`2.14.1+cu126`, diffusers
+`0.43.0`).
+
+**Implementation order:**
+1. ~~§5 CLI fix~~ — **done** (`1a1b275`).
+2. §1 env wiring — `DARLUN_*` env → argparse defaults (`HF_TOKEN` already
+   flows). *the qengine knob*
 3. §3/§4 Dockerfile + entrypoint (boot download, GPU-agnostic) → **first runnable container**
 4. §7 compose (GPU1 pin + volume) → run on owl, verify API + download
 5. §6 dashboard rewire (jobs.py reuse → HTML extract → `_generate` rewire →
