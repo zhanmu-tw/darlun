@@ -40,9 +40,14 @@ from PIL import Image
 VAE_SCALE = 8          # SDXL VAE downsample factor
 
 
-def latent_shape(width: int, height: int) -> tuple[int, int, int]:
-    """Latent grid for a target size: (4, h/8, w/8)."""
-    return 4, height // VAE_SCALE, width // VAE_SCALE
+def latent_shape(width: int, height: int) -> tuple[int, ...]:
+    """Latent tensor shape for a target size: (1, 4, h/8, w/8).
+
+    Batch dim is mandatory — Conv2d silently accepts unbatched 3D input
+    (treating it as one sample) and the failure surfaces much later as a
+    GroupNorm shape error. Verified the hard way on owl, 2026-12-14.
+    """
+    return 1, 4, height // VAE_SCALE, width // VAE_SCALE
 
 
 def time_ids(width: int, height: int) -> list[int]:

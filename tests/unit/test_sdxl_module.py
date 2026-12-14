@@ -20,8 +20,8 @@ def test_module_import_pulls_no_diffusers_or_transformers():
 
 
 def test_latent_shape():
-    assert sdxl.latent_shape(1024, 1024) == (4, 128, 128)
-    assert sdxl.latent_shape(768, 1344) == (4, 168, 96)   # (h/8, w/8) order
+    assert sdxl.latent_shape(1024, 1024) == (1, 4, 128, 128)
+    assert sdxl.latent_shape(768, 1344) == (1, 4, 168, 96)    # (h/8, w/8) order
 
 
 def test_time_ids_is_sdxl_condensation():
