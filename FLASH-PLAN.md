@@ -293,3 +293,39 @@ M0 is one afternoon on owl and can run while M1 skeleton work proceeds locally
   don't let spike deps perturb the serving venv
 - loop: edit local → push → `sudo -u jd git pull` on owl → pytest (unit CPU /
   golden+bench on GPU1) → JSONL metrics back for the record
+## 11. Measurement log (append-only, dated)
+
+### 2026-12-14 — M2 build day (hybrid runtime lands)
+
+- **Decision §9.6 recorded**: diffusers defs are runtime; FLASH owns loop/
+  load/quant/cache/watchdog. Measured: diffusers+transformers = +101MB anon
+  on owl (700→700 VmRSS / 365 anon incl. CUDA init) — inside budget.
+- **Load path validated**: meta init + per-tensor streaming assign
+  (`loader.assign_model_safetensors`) — 2.57B-param SDXL UNet constructed at
+  zero host RAM; lightning checkpoint = **1680/1680 identity keys, 0 missing,
+  0 unexpected** (header-verified). Forward verified on CPU with SDXL config.
+- **Schedule discovery (matters for M3 too)**: the base SDXL scheduler config
+  says `timestep_spacing: "leading"` → 4-step timesteps [751, 501, 251, 1] —
+  **wrong for the distilled checkpoint**. ByteDance's official recipe is
+  `timestep_spacing="trailing"` → [999, 749, 499, 249] (the lightning
+  distillation schedule), `guidance_scale=0`. Pinned by unit test
+  (`test_sdxl_module.py`). Euler trailing `init_noise_sigma` = sigma_max
+  (14.61 for SDXL betas) — standard euler space convention, not a bug.
+- **transformers 5.x gotchas**: raw config.json kwargs rejected by model
+  inits (`attention_dropout` etc.) — must go through `CLIPTextConfig`;
+  `model.fp16.safetensors` naming is diffusers-only (transformers doesn't
+  discover it) — hence meta-assign for TEs too; non-persistent buffers
+  (CLIP `position_ids`) aren't in checkpoints — assign materializes them
+  on-device.
+- **CDN reality on owl**: HF CDN single-connection transfers stall (2 hangs,
+  40min no-progress observed). Mitigations in the engine flow: 60s download
+  timeout, 5 resume-retries with backoff, `HF_HUB_ENABLE_HF_TRANSFER=1`
+  opt-in. Checksums run at download time only (cached files trusted — no
+  7GB re-hash per cold start).
+- **Spike → e2e pivot**: the M0 vanilla-diffusers spike would drag ~25GB of
+  files the engine never uses (fp32 TEs, base UNet). The engine e2e test
+  (`tests/gpu/test_sdxl_e2e.py`) measures the real product instead: p50,
+  determinism (byte-identical PNGs), cache hit, RSS budget. Spike harness
+  kept in `tests/bench/` for FLUX quant comparisons (M3).
+- **Pending**: SDXL p50/VRAM/RSS numbers — bootstrap downloading the catalog
+  subset (~7GB, 17 files) on owl; then e2e on GPU1.
