@@ -44,9 +44,6 @@ dev = [
     "ruff>=0.4",
 ]
 
-[project.scripts]
-darlun-server = "darlun.server.__main__:main"   # lands with M5
-
 [tool.setuptools.packages.find]
 where = ["src"]
 

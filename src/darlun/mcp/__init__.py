@@ -1,1 +1,0 @@
-"""Darlun — see DESIGN.md."""
