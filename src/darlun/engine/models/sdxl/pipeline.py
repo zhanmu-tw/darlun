@@ -141,8 +141,17 @@ class SdxlLightningPipeline:
                 json.loads((d1 / "config.json").read_text()))))
             self.te2 = CLIPTextModelWithProjection(CLIPTextConfig(**self._strip_config(
                 json.loads((d2 / "config.json").read_text()))))
+        # transformers 5.x flattened CLIPTextModel (no `text_model.` wrapper),
+        # while these diffusers-convention checkpoints keep the legacy prefix.
+        # TE2 (WithProjection) still uses text_model.* — verified 2026-12-14,
+        # identity on both. Strip the prefix only where the model dropped it.
+        te1_keys = {n for n, _ in self.te1.named_parameters()}
+        te1_remap = (lambda k: k.removeprefix("text_model.")
+                     if k.startswith("text_model.") and k.removeprefix("text_model.") in te1_keys
+                     else k)
         assign_model_safetensors(self.te1, d1 / "model.fp16.safetensors",
-                                 device=self.device, dtype=torch.float16)
+                                 device=self.device, dtype=torch.float16,
+                                 remap=te1_remap)
         assign_model_safetensors(self.te2, d2 / "model.fp16.safetensors",
                                  device=self.device, dtype=torch.float16)
         self.te1.eval().requires_grad_(False)

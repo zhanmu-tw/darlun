@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -68,7 +69,8 @@ def _fadvise_dontneed(path: str | Path) -> None:
 def assign_model_safetensors(model: torch.nn.Module, path: str | Path,
                              device: str | torch.device = "cpu",
                              dtype: torch.dtype | None = None,
-                             drop_cache: bool = True) -> LoadReport:
+                             drop_cache: bool = True,
+                             remap: Callable[[str], str] | None = None) -> LoadReport:
     """Stream safetensors into a model — one tensor at a time, straight to
     ``device`` (the hybrid-runtime load path, FLASH-PLAN.md §9.6).
 
@@ -82,6 +84,11 @@ def assign_model_safetensors(model: torch.nn.Module, path: str | Path,
     source page dropped — peak host RAM is ~one tensor regardless of file
     size. Raises ``KeyError`` listing the offending source keys when the
     file doesn't cover the model (fail loud, never serve half a weight).
+
+    ``remap`` transforms checkpoint keys before the slot lookup — needed when
+    a checkpoint's naming convention differs from the definition's (e.g.
+    diffusers-style ``text_model.*`` keys loaded into transformers 5.x's
+    flattened ``CLIPTextModel``).
     """
     from safetensors import safe_open
 
@@ -99,19 +106,20 @@ def assign_model_safetensors(model: torch.nn.Module, path: str | Path,
 
     with safe_open(str(path), framework="pt") as f:
         for src in f.keys():
+            name = remap(src) if remap is not None else src
             data = f.get_tensor(src)  # mmap-backed; faults on read
             rep.largest_tensor_mb = max(rep.largest_tensor_mb,
                                         data.numel() * data.element_size() / 2**20)
             moved = data.to(device=dev, dtype=dtype) if dtype is not None else data.to(device=dev)
-            if src in params:
-                parent, attr = params[src]
+            if name in params:
+                parent, attr = params[name]
                 parent._parameters[attr] = torch.nn.Parameter(moved, requires_grad=False)
-            elif src in buffers:
-                parent, attr = buffers[src]
+            elif name in buffers:
+                parent, attr = buffers[name]
                 parent._buffers[attr] = moved
             else:
-                raise KeyError(f"{path}: tensor {src!r} has no slot in the model "
-                               f"(checkpoint/model mismatch)")
+                raise KeyError(f"{path}: tensor {src!r} (→ {name!r}) has no slot "
+                               f"in the model (checkpoint/model mismatch)")
             rep.tensors += 1
             rep.bytes += data.numel() * data.element_size()
             del data, moved

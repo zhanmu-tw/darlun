@@ -85,3 +85,28 @@ def test_assign_onto_real_init_model_works_too(tmp_path):
     p = _file(tmp_path, Outer().state_dict())
     assign_model_safetensors(m, p, device="cpu")
     assert not any(pp.is_meta for pp in m.parameters())
+
+
+def test_remap_transforms_checkpoint_keys(tmp_path):
+    """Checkpoint naming ≠ definition naming (transformers 5.x flattened
+    CLIPTextModel's text_model.* wrapper): remap bridges the gap."""
+    with torch.device("meta"):
+        m = Outer()
+    ref = Outer()
+    state = {f"legacy.{k}": v for k, v in ref.state_dict().items()}
+    p = _file(tmp_path, state)
+    rep = assign_model_safetensors(m, p, device="cpu",
+                                   remap=lambda k: k.removeprefix("legacy."))
+    assert rep.tensors == len(state)
+    x = torch.randn(2, 4)
+    torch.testing.assert_close(m(x), ref(x), atol=1e-6, rtol=1e-6)
+
+
+def test_remap_still_fails_loud_on_genuinely_unknown_key(tmp_path):
+    with torch.device("meta"):
+        m = Outer()
+    state = dict(Outer().state_dict())
+    state["bogus.weight"] = torch.randn(2, 2)
+    p = _file(tmp_path, state)
+    with pytest.raises(KeyError, match="no slot"):
+        assign_model_safetensors(m, p, remap=lambda k: k)
