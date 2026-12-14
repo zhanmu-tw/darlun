@@ -90,6 +90,10 @@ def _fetch_with_retries(repo: str, filename: str, token: str | None,
     """
     import os
     os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")  # stall → error in 60s
+    # hf_transfer (pip install hf_transfer) = parallel-chunk downloader; it
+    # defeats the single-connection CDN stalls that hang plain httpx. Opt-in:
+    # no-op (with a warning) when the package isn't installed.
+    os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")
     last: Exception | None = None
     for attempt in range(1, retries + 1):
         try:
@@ -111,10 +115,15 @@ def download_model(entry: dict, dest: str | Path | None = None,
     the engine reuses whatever the operator's cache already holds. A ``dest``
     is an isolated cache root (files land under ``dest/_hf``).
 
+    Checksums verify at *download* time only — an already-cached file is
+    trusted (re-hashing 7GB on every cold start would be its own tax).
+
     Raises on missing layout, pending variants, persistent transfer failure,
     or checksum mismatch — never silently serves a corrupt/partial weight
     file (spec §6.2).
     """
+    from huggingface_hub import try_to_load_from_cache
+
     cache_dir = None
     if dest is not None:
         dest = Path(dest)
@@ -122,9 +131,11 @@ def download_model(entry: dict, dest: str | Path | None = None,
         cache_dir = str(dest / "_hf")
     out: list[Path] = []
     for src in resolve_sources(entry, variant):
+        already = try_to_load_from_cache(src.repo, src.filename,
+                                         cache_dir=cache_dir) is not None
         path = Path(_fetch_with_retries(src.repo, src.filename, token, cache_dir,
                                         retries=retries))
-        if verify:
+        if verify and not already:
             want = _hf_sha256(src.repo, src.filename)
             if want:
                 got = _sha256(path)

@@ -130,3 +130,28 @@ def test_persistent_failure_raises_after_retries(tmp_path, monkeypatch):
     monkeypatch.setattr("darlun.engine.download.time.sleep", lambda s: None)
     with pytest.raises(RuntimeError, match="after 3 attempts"):
         download_model(ENTRY, dest=None, variant="fp16", verify=False, retries=3)
+
+
+def test_cached_file_skips_checksum(tmp_path, monkeypatch):
+    """Verify happens at download time, not every cold start: a file already
+    in the HF cache is trusted (no 7GB re-hash per boot)."""
+    import darlun.engine.download as dl
+
+    def fake_cached(repo, filename, cache_dir=None, **kw):
+        return str(tmp_path / "cached.bin")
+
+    def boom(*a, **kw):
+        raise AssertionError("checksum probe must not run for cached files")
+
+    monkeypatch.setattr("huggingface_hub.try_to_load_from_cache", fake_cached)
+    monkeypatch.setattr(dl, "try_to_load_from_cache", fake_cached, raising=False)
+    monkeypatch.setattr(dl, "_hf_sha256", boom)
+
+    def fake_hf_download(repo, filename, token=None, cache_dir=None, **kw):
+        p = tmp_path / "cached.bin"
+        p.write_bytes(b"c")
+        return str(p)
+
+    monkeypatch.setattr("darlun.engine.download.hf_hub_download", fake_hf_download)
+    paths = download_model(ENTRY, dest=None, variant="fp16", verify=True)
+    assert len(paths) == 1
