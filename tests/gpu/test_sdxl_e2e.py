@@ -70,7 +70,11 @@ def test_generation_determinism_and_cache(pipe):
     b1, b2 = io.BytesIO(), io.BytesIO()
     r1.image.save(b1, format="PNG")
     r2.image.save(b2, format="PNG")
-    assert b1.getvalue() == b2.getvalue(), "same seed+prompt must give identical pixels"
+    if b1.getvalue() != b2.getvalue():
+        import numpy as np
+        d = np.abs(np.array(r1.image).astype(int) - np.array(r2.image).astype(int))
+        pytest.fail(f"same seed+prompt must give identical pixels: "
+                    f"{(d > 0).sum()} pixels differ, max diff {d.max()}")
 
     # different seed → different image (sanity: the seed actually drives noise)
     r3 = generate_timed(pipe, PROMPT, **{**kw, "seed": 43})
