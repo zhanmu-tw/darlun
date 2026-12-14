@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "darlun"
 version = "1.0.0.dev0"
-description = "FLASH — single-GPU text-to-image engine for latency: sub-3s images, everything resident in VRAM, zero host-RAM tolerance"
+description = "DARLUN — single-GPU text-to-image engine for latency: sub-3s images, everything resident in VRAM, zero host-RAM tolerance"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

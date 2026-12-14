@@ -1,14 +1,14 @@
-"""SDXL-Lightning 4-step pipeline — FLASH's first real engine (M2).
+"""SDXL-Lightning 4-step pipeline — DARLUN's first real engine (M2).
 
 Hybrid runtime (FLASH-PLAN.md §9.6, decision 2026-12-14): diffusers model
 *definitions* (UNet2DConditionModel, AutoencoderKL, EulerDiscreteScheduler,
-CLIP text encoders) under FLASH's discipline —
+CLIP text encoders) under DARLUN's discipline —
 
 - **loading**: meta-init + one-tensor streaming assignment
   (``loader.assign_model_safetensors``) for the 5.1GB UNet; plain fp16
   ``from_pretrained`` for the small components; catalog-driven download with
   sha256 verification (``engine.download``).
-- **loop**: FLASH owns it — guidance-free distillation (no CFG, single UNet
+- **loop**: DARLUN owns it — guidance-free distillation (no CFG, single UNet
   forward per step), per-step timing via ``step_cb``, CPU-seed determinism,
   embedding cache outside the loop (spec §7.5).
 
@@ -22,7 +22,7 @@ Conditioning contract (verified against diffusers 0.43 source, 2026-12-14):
             checkpoint). scaled_linear betas 0.00085→0.012, steps_offset=1.
             UNet gets ``added_cond_kwargs={"text_embeds": pooled,
             "time_ids": [h,w,0,0,h,w]}``; guidance-free (no CFG).
-  decode  — VAE ÷ scaling_factor, fp16, clamp → PIL.
+  decode  — VAE ÷ scaling_factor, fp32 (fp16 VAE overflows to NaN), clamp → PIL.
 """
 
 from __future__ import annotations

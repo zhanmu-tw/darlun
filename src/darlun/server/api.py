@@ -1,4 +1,4 @@
-"""FLASH HTTP server — spec §8 interface + OpenAI compat shim + proof surface.
+"""DARLUN HTTP server — spec §8 interface + OpenAI compat shim + proof surface.
 
 Endpoints:
   GET  /health                    resident model, VRAM, host RSS, last step, cache
@@ -129,7 +129,7 @@ def create_app(handle: EngineHandle):
     from fastapi import FastAPI, Response
     from fastapi.responses import JSONResponse
 
-    app = FastAPI(title="FLASH", version="1.0.0", docs_url=None, redoc_url=None)
+    app = FastAPI(title="DARLUN", version="1.0.0", docs_url=None, redoc_url=None)
 
     def _generate(handle: EngineHandle, params: dict) -> tuple[bytes, dict]:
         """Serialized generation → (png bytes, headline dict). Raises ValueError."""
@@ -169,13 +169,13 @@ def create_app(handle: EngineHandle):
             # EngineNotBuilt et al. — not the client's fault, but not retryable
             return JSONResponse({"error": str(e)}, status_code=503)
         return Response(content=png, media_type="image/png",
-                        headers={"X-Flash-Stats": str(headline)})
+                        headers={"X-Darlun-Stats": str(headline)})
 
     @app.get("/v1/models")
     def models():
         return {"object": "list", "data": [
             {"id": handle.model_name, "object": "model",
-             "owned_by": "flash", "created": int(handle.started_s)}]}
+             "owned_by": "darlun", "created": int(handle.started_s)}]}
 
     @app.post("/v1/images/generations")
     def openai_images(req: GenRequest):
@@ -209,7 +209,7 @@ def run_server(host: str = "127.0.0.1", port: int = 8080, model: str = "auto",
 
     cat = load_catalog()
     name = model if model != "auto" else cat["quality_map"][quality]
-    metrics = Metrics(path=metrics_path or "flash-metrics.jsonl")
+    metrics = Metrics(path=metrics_path or "darlun-metrics.jsonl")
     watchdog = RSSWatchdog(metrics=metrics)
     watchdog.start()
     watchdog.set_phase("loading")   # spec §2: ≤2GB transient during weight load

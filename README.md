@@ -1,9 +1,9 @@
-# Darlun — FLASH
+# DARLUN
 
 **A single-GPU text-to-image engine for latency.** One card. Everything
 resident in VRAM. Sub-3-second images. Zero tolerance for system RAM.
 
-FLASH loads a distilled model (FLUX.1-schnell 4-step, SDXL-Lightning, SANA)
+DARLUN loads a distilled model (FLUX.1-schnell 4-step, SDXL-Lightning, SANA)
 entirely into one 24GB GPU on first run — streaming weights from disk/HF
 straight into a VRAM arena, never staging a full file through host memory —
 then serves images with ~zero PCIe traffic and a host-RAM watchdog that
@@ -14,7 +14,7 @@ serve an LLM: the engine's host footprint is a **correctness property**, and
 | constraint | value |
 |---|---|
 | GPU | 1× RTX 3090 (24GB, sm_86) — refuses other cards at startup |
-| Host RAM (steady) | VmRSS ≤ 1GB hard (abort), RssAnon ≤ 512MB soft |
+| Host RAM (steady) | VmRSS ≤ 2GB hard (abort); **zero growth after warmup** |
 | Host RAM (load) | ≤ 2GB transient, chunk-streamed |
 | PCIe during denoise | ~0 bytes/step (weights never leave VRAM) |
 | Latency target | p50 ≤ 3s, p95 ≤ 4s @ 1024², 4 steps, warm |
@@ -24,9 +24,9 @@ serve an LLM: the engine's host footprint is a **correctness property**, and
 
 ```bash
 pip install -e .
-flash "a purple cat wearing a tiny top hat"          # → flash-<ts>.png
-flash "..." --quality fast                            # SDXL-Lightning tier
-flash "..." --api --port 8080                         # HTTP server
+darlun "a purple cat wearing a tiny top hat"         # → darlun-<ts>.png
+darlun "..." --quality fast                           # SDXL-Lightning tier
+darlun serve --port 8080                              # HTTP server + dashboard
 ```
 
 HTTP: `POST /generate` {prompt, params} → PNG · `GET /health` → resident
@@ -41,8 +41,8 @@ overhead), per-step times, VRAM peak, `host_rss_mb`, `pcie_mb_per_step`.
 Under active rebuild — the previous Qwen-Image/FLUX.3 streaming engines are
 gone (git history is the archive). Milestones, measurements, and the full
 design live in **[FLASH-PLAN.md](FLASH-PLAN.md)**. Runtime deps are lean by
-design; `diffusers` appears only as a dev-time correctness oracle
-(`pip install -e ".[oracle]"`).
+design; `diffusers` supplies the model *definitions* (hybrid runtime — DARLUN
+owns the loop, loading, quant, cache, watchdog, and API).
 
 ## License
 

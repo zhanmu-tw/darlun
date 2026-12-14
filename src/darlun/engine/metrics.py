@@ -1,4 +1,4 @@
-"""FLASH metrics — JSONL observability (spec §9).
+"""DARLUN metrics — JSONL observability (spec §9).
 
 Every run emits JSON lines. The headline line (event="generation") carries:
 time_to_first_pixel, time_to_final_image, host_rss_mb, pcie_mb_per_step —
