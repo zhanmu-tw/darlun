@@ -47,6 +47,7 @@ flags, so `docker run -e FLASH_MODEL=... flash` "just works" and a bare
 | `FLASH_CACHE_DIR` | — | `/models/hf` | weights cache root (the volume) |
 | `FLASH_METRICS` | `--metrics` | `/models/flash-metrics.jsonl` | JSONL metrics path |
 | `FLASH_VERIFY` | — | `1` | sha256-verify downloads |
+| `HF_TOKEN` | (huggingface_hub) | — | **optional** HF token → higher rate limits (fewer CDN stalls) + access to gated repos. Standard env var; flows through `download_model` automatically (no FLASH-specific name). |
 | `CUDA_VISIBLE_DEVICES` | (torch) | host sets | GPU pinning (GPU1 on owl) |
 
 Implementation: a thin `docker/entrypoint.sh` (or a `flash serve` subcommand —
@@ -67,6 +68,12 @@ weights land on a mounted volume on first run and persist across restarts.
   the volume strategy means the image doesn't balloon per model.
 - Rejected: pre-downloading weights into the image (giant layers, every model
   change = rebuild, no cache reuse across containers).
+- **`HF_TOKEN` (optional):** set it to get higher HF rate limits — the anonymous
+  CDN stalls under load are exactly what bit us on owl — and to unlock gated
+  repos (the official FLUX VAE in M3 is token-gated). It's the standard
+  huggingface_hub env var and flows through `download_model` with no code
+  change (`hf_hub_download` reads it when `token=None`). Operators' existing
+  `hf auth login` / `HF_TOKEN` carry over as-is.
 
 Volume layout (mirrors owl's working `/opt/darlun/models/hf`):
 ```
@@ -129,23 +136,48 @@ consider a `flash serve` alias for readability — optional.)
 
 ---
 
-## 6. Dashboard (the real gap — needs a decision)
+## 6. Dashboard — rewire the old one (decision: M4 path, pulled forward)
 
-The new server has no UI. Two paths:
+The old dashboard is recoverable from git `c660c90~1:src/darlun/server/`:
+`app.py` (937 lines — `create_app(pipeline, …)` factory, `_generate` bridge,
+`/dashboard` with ~460 lines of inline HTML/JS/CSS, `/dashboard/stream` SSE,
+jobs API), `jobs.py` (120 lines, engine-agnostic `JobManager(run_fn)`),
+`__main__.py`, and `static/fonts/`.
 
-- **(A) Minimal static dashboard (recommended for the container).** One
-  `index.html` served by FastAPI at `/dashboard`: live `/health` (model, RSS,
-  VRAM, uptime), a prompt box → `POST /generate` → inline image, and the last
-  few JSONL metrics. ~1 file, no new deps, wired to endpoints that already
-  exist. Gives "a dashboard" without M4 scope.
-- **(B) Rewire the old dashboard (M4 proper).** `git show c660c90~1` has
-  `server/app.py` (937 lines: `/dashboard` + `/v1/images/jobs` SSE progress +
-  jobs.py) and `static/fonts/`. Restores async jobs + streaming progress but
-  is a larger rewiring to the new engine. Decision #4 already earmarks this
-  for M4.
+**Rewire plan (the seam is `_generate` + the pipeline interface):**
 
-Recommend **(A)** now so the container ships with a usable UI; schedule **(B)**
-as the M4 dashboard milestone. **← needs your call**
+1. **`jobs.py` — reuse as-is.** `JobManager` takes a `run_fn(kind, params,
+   progress_cb) -> list[b64]`; it's already engine-agnostic. Copy it into
+   `src/darlun/server/jobs.py` and wire the new engine's per-step hook
+   (`generate_timed` → `step_cb`) into `progress_cb` so the SSE progress bar
+   actually reports denoise steps (the old code left this as a TODO).
+2. **Extract the dashboard HTML** out of the inline f-string into
+   `src/darlun/server/static/dashboard.html` (+ keep the fonts mount). Serve
+   via `FileResponse`/`StaticFiles`. Keeps app.py readable and lets the UI be
+   edited without touching Python.
+3. **Rewire `_generate`** to the new engine: replace the old
+   `pipeline.generate(...)`/`pipeline.edit(...)` family branches with a single
+   call to `darlun.engine.pipeline.generate_timed(handle.pipeline, prompt,
+   seed, steps, width, height, cache=…, step_cb=progress_cb)`. The new engine
+   is t2i-only and guidance-free (no cfg_scale / negative_prompt) — drop those
+   knobs from the request model and the UI.
+4. **Drop the edit endpoints** (`/v1/images/edits*`) — the new engine has no
+   `edit()`; advertise capabilities `["t2i"]` only. (Edit returns cleanly as
+   "not supported" rather than a broken route.)
+5. **Reconcile with the new server.** The current `server/api.py` already has
+   `/health`, `/generate`, `/v1/models`, `/v1/images/generations`. Merge the
+   old dashboard + jobs/SSE into it around the existing `EngineHandle` (the
+   handle already carries pipeline, metrics, watchdog, lock, last). Net: one
+   app with the spec endpoints **plus** `/dashboard`, `/dashboard/stream`,
+   `/v1/images/jobs*`.
+6. **Health/system panels:** feed the dashboard's GPU/RAM tiles from the
+   existing `_health()` (RSS, VRAM via `torch.cuda`) + `read_rss_mb`; show only
+   the active GPU (the old `active_gpu` filter) so the LLM's card isn't noise.
+
+Scope check: this is the M4 dashboard milestone pulled forward. It's the
+largest single piece of the container work; everything else (§3/§4/§5/§7) is
+small. Test it against the running engine on owl GPU1 (jobs SSE progress +
+dashboard generate round-trip).
 
 ---
 
@@ -192,14 +224,30 @@ disturb). On a single-GPU box, drop to `device_ids: ["0"]` or `count: all`.
 
 ---
 
-## 9. Decisions needed
+## 9. Decisions (locked) + implementation order
 
-1. **Dashboard scope:** minimal static (A, recommended) vs rewire old (B)?
-2. **First-run download:** proactive at boot (recommended, surfaces errors in
-   logs) vs lazy on first request?
-3. **Serve command:** fix `flash --api` only, or add a `flash serve` alias?
-4. **Torch pin:** match owl exactly (2.14.1+cu126) — confirm, or track a
-   newer cu126 build?
+**Locked:**
+1. **Dashboard:** rewire the old one (M4 path pulled forward) — see §6. Jobs +
+   SSE progress + dashboard merged into the new server around `EngineHandle`.
+2. **First-run download:** at boot, logged — entrypoint warms the download so
+   failures surface in `docker logs`, not a 503 on first request.
+3. **`HF_TOKEN`:** supported (optional), standard env var, flows through the
+   existing download path unchanged — faster/more-reliable pulls + gated repos.
+4. **Model default:** `FLASH_MODEL=sdxl-lightning` (the only built engine).
+   `quality=high → flux-schnell` stays unusable until M3.
+5. **Weights:** volume-mounted, not baked into the image.
 
-Once approved, implementation order: §5 CLI fix → §1 env wiring → §6 dashboard
-→ §3/§4 Dockerfile+entrypoint → §7 compose → §8 test on owl GPU1.
+**Open (minor, defaults unless you object):**
+- Serve command: fix `flash --api` (prompt `nargs="*"`) — I'll also add a
+  `flash serve` alias for a readable entrypoint.
+- Torch pin: match owl exactly (`2.14.1+cu126`, diffusers `0.43.0`).
+
+**Implementation order** (smallest/riskiest-first):
+1. §5 CLI fix — `--api` with no prompt (+ `flash serve` alias). *unblocks entrypoint*
+2. §1 env wiring — `FLASH_*` + `HF_TOKEN` → CLI/server. *the qengine knob*
+3. §3/§4 Dockerfile + entrypoint (boot download, GPU-agnostic) → **first runnable container**
+4. §7 compose (GPU1 pin + volume) → run on owl, verify API + download
+5. §6 dashboard rewire (jobs.py reuse → HTML extract → `_generate` rewire →
+   merge into `server/api.py`) → dashboard on the running container
+6. §8 full test checklist on owl GPU1 (download, generate, determinism, RSS
+   zero-growth, dashboard SSE, GPU0 untouched, restart-cache)
