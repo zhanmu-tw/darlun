@@ -14,6 +14,7 @@ import torch
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from darlun.engine.watchdog import DEFAULT_LIMIT_MB
 from darlun.server.api import EngineHandle, create_app
 
 
@@ -53,7 +54,7 @@ def test_health_is_the_proof_surface(client):
     assert h["model"] == "flux-schnell"
     assert h["variant"] == "q8"
     assert h["host"]["rss_mb"] > 0
-    assert h["host"]["rss_limit_mb"] == 1024
+    assert h["host"]["rss_limit_mb"] == DEFAULT_LIMIT_MB
     assert h["host"]["within_budget"] is True
     assert "uptime_s" in h
 

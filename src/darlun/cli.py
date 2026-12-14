@@ -9,6 +9,10 @@
       --out path.png
       --api                            (run HTTP server instead)
 
+    flash serve [--host H] [--port P] [--model M] [--variant V]
+                                       (readable alias for `flash --api`; the
+                                       container entrypoint uses this)
+
 Startup is lean by design: argparse here, torch only inside the run path
 (cold-start latency + unit tests without a GPU). ``darlun`` is an alias of
 ``flash`` (operator decision: package stays darlun).
@@ -33,7 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="FLASH — single-GPU text-to-image engine for latency (sub-3s, "
                     "zero host-RAM tolerance). Spec: FLASH-PLAN.md.",
     )
-    p.add_argument("prompt", nargs="+", help="text prompt (words are joined)")
+    p.add_argument("prompt", nargs="*",
+                   help="text prompt (words are joined); not needed for --api/serve")
     p.add_argument("--model", choices=["auto", "flux-schnell", "sdxl-lightning", "sana"],
                    default="auto", help="engine model (default: auto = from --quality)")
     p.add_argument("--quality", choices=["draft", "fast", "high"], default="high",
@@ -87,6 +92,9 @@ def _default_out() -> str:
 
 
 def run_generation(args) -> int:
+    if not args.prompt:
+        raise SystemExit("a prompt is required to generate (or run `flash serve` / "
+                         "`flash --api` to start the HTTP server instead)")
     model_name, entry = resolve_model(args)
     validate(args, model_name, entry)
     steps = args.steps if args.steps is not None else entry.get("steps", 4)
@@ -132,6 +140,13 @@ def run_api(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import sys
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # `flash serve [...]` is a readable alias for `flash --api [...]` (the
+    # container entrypoint / qengine-style invocation). A trailing prompt after
+    # `serve` is harmlessly ignored — the server reads prompts from HTTP.
+    if argv and argv[0] == "serve":
+        argv = ["--api", *argv[1:]]
     args = build_parser().parse_args(argv)
     if args.api:
         return run_api(args)

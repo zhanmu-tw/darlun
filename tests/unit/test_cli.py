@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from darlun.cli import MAX_STEPS, build_parser, resolve_model, validate
+from darlun.cli import MAX_STEPS, build_parser, resolve_model, run_generation, validate
 
 
 def _parse(*argv):
@@ -88,3 +88,30 @@ def test_cli_import_does_not_pull_torch():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
     assert "lean" in out.stdout
+
+
+def test_api_needs_no_prompt():
+    """`flash --api` (the server mode) must parse with no prompt — the
+    container entrypoint depends on this."""
+    a = build_parser().parse_args(["--api"])
+    assert a.api is True
+    assert a.prompt == []
+
+
+def test_serve_alias_maps_to_api():
+    """`flash serve` is a readable alias for `flash --api`."""
+    # replicate main()'s dispatch, then parse
+    argv = ["serve", "--port", "9000"]
+    if argv and argv[0] == "serve":
+        argv = ["--api", *argv[1:]]
+    a = build_parser().parse_args(argv)
+    assert a.api is True
+    assert a.port == 9000
+
+
+def test_generation_requires_prompt():
+    """Bare `flash` (no prompt, no --api) is a usage error, not an empty gen."""
+    a = build_parser().parse_args([])
+    assert a.prompt == [] and a.api is False
+    with pytest.raises(SystemExit, match="prompt is required"):
+        run_generation(a)

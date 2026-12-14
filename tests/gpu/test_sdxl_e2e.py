@@ -84,11 +84,25 @@ def test_generation_determinism_and_cache(pipe):
 
 
 def test_steady_state_rss_budget(pipe):
+    """Operator decision 2026-12-14: VmRSS ≤ 2GB hard ceiling *and* the
+    zero-growth-after-warmup guarantee — flat RSS across generations is what
+    protects the LLM co-tenant from OOM, not the absolute number."""
+    from darlun.engine.pipeline import generate_timed
     from darlun.engine.watchdog import DEFAULT_LIMIT_MB, read_rss_mb
-    rss = read_rss_mb()
-    assert rss["vmrss"] <= DEFAULT_LIMIT_MB, (
-        f"steady RSS {rss['vmrss']}MB > {DEFAULT_LIMIT_MB}MB ceiling "
-        f"(anon {rss['rssanon']}MB)")
+
+    kw = dict(seed=42, steps=4, width=1024, height=1024)
+    generate_timed(pipe, PROMPT, **kw)   # warmup: one-time cuBLAS/cuDNN allocs
+    rss_warm = read_rss_mb()
+    generate_timed(pipe, PROMPT, **kw)   # steady-state generation
+    rss_steady = read_rss_mb()
+
+    assert rss_steady["vmrss"] <= DEFAULT_LIMIT_MB, (
+        f"steady RSS {rss_steady['vmrss']}MB > {DEFAULT_LIMIT_MB}MB ceiling "
+        f"(anon {rss_steady['rssanon']}MB)")
+    growth = rss_steady["vmrss"] - rss_warm["vmrss"]
+    assert growth <= 64, (
+        f"zero-growth violation: RSS grew {growth}MB between consecutive "
+        f"generations ({rss_warm['vmrss']}MB → {rss_steady['vmrss']}MB)")
 
 
 def test_latency_reported(pipe):
