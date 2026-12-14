@@ -76,24 +76,28 @@ def _nvml_handle_for_current_cuda():
     """Map torch's CUDA device 0 → its NVML handle.
 
     With CUDA_VISIBLE_DEVICES=1, NVML index 0 is a *different physical card*
-    (the LLM co-tenant's) — sampling it would measure the wrong tenant. The
-    CUDA `minor` number matches NVML's minor number for the same physical
-    device (both are /dev/nvidiaN minors). Returns None when unmappable (the
-    test then degrades to the structural guarantee only).
+    (the LLM co-tenant's) — sampling it would measure the wrong tenant.
+    torch's device `uuid` matches NVML's UUID (minus the "GPU-" prefix);
+    measured on owl 2026-12-14: torch.minor (6) ≠ NVML minor (1), so UUID
+    is the reliable key, not minor. Returns None when unmappable (the test
+    then degrades to the structural guarantee only).
     """
     import pynvml
     pynvml.nvmlInit()
     props = torch.cuda.get_device_properties(0)
-    minor = getattr(props, "minor", None)
-    if minor is None:
+    want = str(getattr(props, "uuid", "")).lower()
+    if not want:
         return None
     for i in range(pynvml.nvmlDeviceGetCount()):
         h = pynvml.nvmlDeviceGetHandleByIndex(i)
         try:
-            if pynvml.nvmlDeviceGetMinorNumber(h) == minor:
-                return h
+            uu = pynvml.nvmlDeviceGetUUID(h)
         except Exception:  # noqa: BLE001
             continue
+        if isinstance(uu, bytes):
+            uu = uu.decode("utf-8", "replace")
+        if uu.lower().removeprefix("gpu-") == want:
+            return h
     return None
 
 
@@ -117,7 +121,7 @@ def test_pcie_idle_during_resident_compute():
     except ImportError:
         pytest.skip("pynvml not installed")
     if handle is None:
-        pytest.skip("cannot map CUDA device → NVML handle (bus id unavailable)")
+        pytest.skip("cannot map CUDA device → NVML handle (uuid unavailable)")
 
     tx = pynvml.NVML_PCIE_UTIL_TX_BYTES
     rx = pynvml.NVML_PCIE_UTIL_RX_BYTES

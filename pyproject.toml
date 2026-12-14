@@ -7,7 +7,8 @@ name = "darlun"
 version = "1.0.0.dev0"
 description = "FLASH — single-GPU text-to-image engine for latency: sub-3s images, everything resident in VRAM, zero host-RAM tolerance"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 # Lean runtime by design: host RAM is a correctness property (spec §2), so
 # every dependency here earns its import cost. diffusers/transformers are
