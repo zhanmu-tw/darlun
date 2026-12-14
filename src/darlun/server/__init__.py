@@ -1,0 +1,1 @@
+"""FLASH server package — API + shim (dashboard lands in M4)."""

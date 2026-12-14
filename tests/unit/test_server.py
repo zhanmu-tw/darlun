@@ -1,0 +1,131 @@
+"""Server API — spec §8 endpoints + OpenAI shim, tested with a dummy engine."""
+
+import base64
+import io
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+
+import time
+
+import torch
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from darlun.server.api import EngineHandle, create_app
+
+
+class Dummy:
+    name = "dummy"
+    steps_default = 4
+    max_steps = 8
+
+    def encode(self, prompt, **kw):
+        return (torch.randn(1, 16, 8),)
+
+    def denoise(self, embeds, *, seed, steps, width, height, step_cb=None):
+        x = embeds[0]
+        for i in range(steps):
+            t0 = time.perf_counter()
+            x = x + 0.001 * (seed + i)
+            if step_cb:
+                step_cb(i, time.perf_counter() - t0)
+        return (x,)
+
+    def decode(self, latents):
+        return Image.new("RGB", (16, 16), (10, 200, 90))
+
+
+@pytest.fixture()
+def client():
+    handle = EngineHandle(pipeline=Dummy(), model_name="flux-schnell", variant="q8")
+    return TestClient(create_app(handle)), handle
+
+
+def test_health_is_the_proof_surface(client):
+    c, handle = client
+    r = c.get("/health")
+    assert r.status_code == 200
+    h = r.json()
+    assert h["status"] == "ok"
+    assert h["model"] == "flux-schnell"
+    assert h["variant"] == "q8"
+    assert h["host"]["rss_mb"] > 0
+    assert h["host"]["rss_limit_mb"] == 1024
+    assert h["host"]["within_budget"] is True
+    assert "uptime_s" in h
+
+
+def test_generate_returns_png(client):
+    c, _ = client
+    r = c.post("/generate", json={"prompt": "a cat", "seed": 1, "width": 64, "height": 64})
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/png"
+    assert r.content[:4] == b"\x89PNG"
+    img = Image.open(io.BytesIO(r.content))
+    assert img.size == (16, 16)
+
+
+def test_generate_validates_prompt(client):
+    c, _ = client
+    assert c.post("/generate", json={"prompt": ""}).status_code == 400
+    assert c.post("/generate", json={}).status_code == 400
+
+
+def test_generate_caps_steps(client):
+    c, _ = client
+    r = c.post("/generate", json={"prompt": "cat", "steps": 9})
+    assert r.status_code == 400
+    assert "budget" in r.json()["error"]
+
+
+def test_generate_validates_size(client):
+    c, _ = client
+    r = c.post("/generate", json={"prompt": "cat", "width": 1000, "height": 1024})
+    assert r.status_code == 400
+    assert "multiples" in r.json()["error"]
+
+
+def test_openai_size_string(client):
+    c, _ = client
+    r = c.post("/generate", json={"prompt": "cat", "size": "768x1344"})
+    assert r.status_code == 200
+
+
+def test_openai_shim_shape(client):
+    c, _ = client
+    r = c.post("/v1/images/generations",
+               json={"prompt": "a cat", "seed": 3, "width": 64, "height": 64})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["created"] > 0
+    png = base64.b64decode(body["data"][0]["b64_json"])
+    assert png[:4] == b"\x89PNG"
+
+
+def test_openai_shim_error_shape(client):
+    c, _ = client
+    r = c.post("/v1/images/generations", json={"prompt": "cat", "steps": 12})
+    assert r.status_code == 400
+    err = r.json()["error"]
+    assert err["type"] == "invalid_request_error"
+    assert "message" in err
+
+
+def test_v1_models_lists_engine(client):
+    c, _ = client
+    r = c.get("/v1/models")
+    assert r.status_code == 200
+    assert r.json()["data"][0]["id"] == "flux-schnell"
+
+
+def test_last_generation_tracked(client):
+    c, handle = client
+    c.post("/generate", json={"prompt": "cat", "seed": 5, "steps": 2,
+                              "width": 64, "height": 64})
+    h = c.get("/health").json()
+    assert h["last_generation"]["seed"] == 5
+    assert h["last_generation"]["steps"] == 2
+    assert "time_to_final_image" in h["last_generation"]
