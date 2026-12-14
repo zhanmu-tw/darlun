@@ -68,11 +68,31 @@ watchdog, catalog. README/DESIGN/ARCHITECTURE rewritten.
 | one CUDA context | single process, no fork after CUDA init (workers spawn before, or none) |
 | determinism | fixed seed → CPU-side latent generator + deterministic kernels; golden test: same seed+prompt = byte-identical PNG, in-process and cross-process |
 
-**The RSS elephant:** torch import + CUDA init baseline is plausibly 400–800MB
-*before any weights*. M0 measures it on owl. If baseline > 512MB, we renegotiate
-the steady target (e.g. 768MB) or trim (lazy imports, no diffusers/transformers
-at runtime — hence own-the-math stays the philosophy). The watchdog reports
-`baseline_mb` in `/health` so the number is always visible.
+**The RSS elephant — measured on owl, 2026-12-14** (torch 2.14.1+cu126, GPU1):
+
+| stage | VmRSS | RssAnon | RssFile | RssShmem |
+|---|---|---|---|---|
+| bare python | 9 | — | — | — |
+| `import torch` | 506 | 264 | 241 | 0 |
+| `cuda.init()` | 527 | 264 | 245 | 17 |
+| + first CUDA allocs (workspace/cuBLAS) | 697 | 289 | 318 | 88 |
+
+So the literal `VmRSS ≤ 512MB` target is **unreachable with any torch stack**
+(697MB before a single weight). But the split matters: only the **289MB anon**
+actually competes with the LLM for reclaimable RAM — the ~400MB file/shmem is
+kernel-reclaimable library code and driver mappings. Design consequence:
+
+- Watchdog enforces **two budgets**: `RssAnon ≤ 512MB` (hard — the number that
+  decides whether the LLM survives) and `VmRSS ≤ 1GB` (spec's ceiling). Both
+  reported in `/health` with the stage breakdown. This honors the spec's
+  *intent* (zero pressure on the tenant) instead of a metric that's physically
+  unreachable — flagged for operator sign-off (spec §2 says "renegotiate" is
+  the lever when reality disagrees).
+- Marginal anon budget: 289 baseline + ≤64–128MB pinned ring + ~50MB app/
+  tokenizer ≈ **~470MB** — fits, but the ring buffer discipline (spec §5) is
+  load-bearing, not advisory.
+- Own-the-math stays the philosophy partly for this reason: diffusers/
+  transformers imports would add ~200–300MB anon before any weights.
 
 ---
 
@@ -142,6 +162,18 @@ Decision tree (spec §11 mitigations, adopted):
    the budget** (spec rule).
 4. SANA = `draft` tier if the port fits the schedule; otherwise v1.1.
 
+**Model source map (verified on HF today, 2026-12-14):**
+
+| component | repo | gated | notes |
+|---|---|---|---|
+| FLUX DiT fp16 | `Comfy-Org/Flux-1-Schnell` | no | single-file `flux1-schnell.safetensors` 22.15GB + `-fp8` 16.05GB |
+| FLUX DiT GGUF | `city96/FLUX.1-schnell-gguf` | no | Q4_0 6.31GB, Q5_K_S 7.7, Q8_0 11.82GB — matches spec §5 table |
+| FLUX DiT W4A4 | `mit-han-lab/nunchaku-flux.1-schnell` | no | `svdq-int4_r32` (Apache-2.0) — SVDQuant; **sm_86 + torch-2.14 support is THE M0 question** (needs own venv; wheels are torch-version-pinned) |
+| FLUX TE | `comfyanonymous/flux_text_encoders` | no | `t5xxl_fp8_e4m3fn.safetensors` + `clip_l.safetensors` (fp8 = storage-only on sm_86, fine for a 150ms-budget cached encoder) |
+| FLUX VAE | official repo only (gated, token) | yes | not M0-critical; draft decode via TAESD meanwhile |
+| SDXL-Lightning | `ByteDance/SDXL-Lightning` | no | `sdxl_lightning_4step_unet.safetensors` (+1/2/8 step, +lora variants); base SDXL `stabilityai/stable-diffusion-xl-base-1.0` also ungated |
+| SANA | `Efficient-Large-Model/Sana_600M_512px`, `Sana_1600M_1024px_diffusers` | no | spec's 0.6B is 512px-only; 1.6B@1024 exists as the better draft tier |
+
 Excluded per spec: Qwen-Image (20B), FLUX.3 Klein (16 steps >8), flux-dev
 20–30 steps, anything needing sequential CPU offload. *(Klein hurts — it was
 just built — but 16 steps is 4× the budget and its Qwen3-VL TE is another
@@ -205,7 +237,7 @@ draft→refine, ControlNet, inpainting, editing.
 
 | # | scope | exit criterion |
 |---|---|---|
-| **M0** | **go/no-go spike on owl GPU1** (diffusers as dev tool, throwaway): baseline RSS of torch+cuda; SDXL-Lightning 4-step wall time @1024/768; FLUX-schnell step times bf16/int8/NF4/GGUF-Q8 + peak VRAM; NVMe stream rate; nunchaku/SVDQuant sm_86 viability | go/no-go table; model+quant tiers locked; RSS ceiling confirmed or renegotiated |
+| **M0** | **go/no-go spike on owl GPU1** (diffusers as dev tool, throwaway): ~~baseline RSS of torch+cuda~~ **DONE: 697MB VmRSS / 289MB anon pre-weights** (§2); SDXL-Lightning 4-step wall time @1024/768; FLUX-schnell step times bf16/int8/NF4/GGUF-Q8 + peak VRAM; NVMe stream rate; nunchaku/SVDQuant sm_86 viability | go/no-go table; model+quant tiers locked; RSS budget model confirmed or renegotiated |
 | **M1** | tear-down + skeleton: archive branch, new tree, arena+streaming loader (fake-shard unit tests + real-stream GPU test), RSS watchdog, metrics JSONL | unit suite green on owl; streaming-load golden: resident == streamed, RSS under ceiling, PCIe 0 |
 | **M2** | SDXL-Lightning end-to-end (first model; smallest risk): TE+UNet+VAE ports (oracle-tested), 4-step pipeline, CLI `--quality fast`, `--api` with /health | p50 latency measured vs ≤1s criterion; determinism golden green; one real prompt through CLI+API on owl |
 | **M3** | FLUX.1-schnell: transformer+T5+CLIP ports (oracle), quant paths per M0, CUDA graphs, embedding cache, TAESD | p50 ≤3s or documented tradeoff tier; determinism golden; VRAM ≤ plan table |
@@ -219,9 +251,10 @@ M0 is one afternoon on owl and can run while M1 skeleton work proceeds locally
 
 1. **Legacy engines** → `legacy/engines` branch, main rebuilt. (Recommended:
    archive; history keeps Klein/Qwen fully reachable, including the edit work.)
-2. **HF token on owl** for gated `black-forest-labs/FLUX.1-schnell` (license
-   click-approve)? Fallback: ungated mirror with identical weights
-   (e.g. `Comfy-Org/flux1-schnell`) — need your call since license semantics.
+2. **HF token on owl?** Everything M0 needs is ungated (source map §4): SDXL-
+   Lightning, FLUX fp16/GGUF/W4A4 mirrors, text encoders. A token is only
+   needed for the official `black-forest-labs/FLUX.1-schnell` (click-approve)
+   → mainly the FLUX VAE. Nice-to-have, not a blocker.
 3. **OpenAI-compat shim** (`/v1/images/generations`) for existing agents /
    OpenWebUI, or FLASH-only API per spec? (Recommend: spec API first; shim is
    a thin adapter we can add in M4 — old clients keep working later.)
@@ -236,5 +269,8 @@ M0 is one afternoon on owl and can run while M1 skeleton work proceeds locally
 - venv on owl: `.venv` torch 2.14.1+cu126 ✓; unit tests run CPU-only there;
   GPU work pinned to `CUDA_VISIBLE_DEVICES=1` (GPU0 = Qwen4-35B-A3B LLM,
   47.4GB RSS — the co-tenant we must not disturb)
+- M0 spike uses a **separate venv** (`.venv-m0`): diffusers/bitsandbytes/
+  nunchaku are dev-only tools and nunchaku wheels are torch-version-pinned —
+  don't let spike deps perturb the serving venv
 - loop: edit local → push → `sudo -u jd git pull` on owl → pytest (unit CPU /
   golden+bench on GPU1) → JSONL metrics back for the record
