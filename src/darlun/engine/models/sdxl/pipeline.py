@@ -220,8 +220,10 @@ class SdxlLightningPipeline:
                                   dtype=torch.float16)
         for i, t in enumerate(self.scheduler.timesteps):
             t0 = time.perf_counter()
-            latents = self.scheduler.scale_model_input(latents, t)
-            eps = self.unet(latents, t, encoder_hidden_states=prompt_embeds,
+            # scale_model_input is for the UNet only; scheduler.step must operate
+            # on the actual sample (diffusers SDXL ref keeps these separate).
+            model_input = self.scheduler.scale_model_input(latents, t)
+            eps = self.unet(model_input, t, encoder_hidden_states=prompt_embeds,
                             added_cond_kwargs={"text_embeds": pooled,
                                                "time_ids": time_ids_t},
                             return_dict=False)[0]
