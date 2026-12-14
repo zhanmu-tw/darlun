@@ -86,3 +86,47 @@ def test_verify_can_be_skipped(tmp_path, monkeypatch):
     monkeypatch.setattr("darlun.engine.download.hf_hub_download", fake_hf_download)
     paths = download_model(ENTRY, tmp_path / "dest", variant="fp16", verify=False)
     assert len(paths) == 1
+
+
+def test_dest_none_uses_default_hf_cache(tmp_path, monkeypatch):
+    """Pipeline path: dest=None → huggingface_hub's own cache (HF_HOME),
+    so the engine reuses the operator's existing cache instead of
+    re-downloading."""
+    seen = {}
+
+    def fake_hf_download(repo, filename, token=None, cache_dir=None, **kw):
+        seen["cache_dir"] = cache_dir
+        p = tmp_path / "y.bin"
+        p.write_bytes(b"y")
+        return str(p)
+
+    monkeypatch.setattr("darlun.engine.download.hf_hub_download", fake_hf_download)
+    download_model(ENTRY, dest=None, variant="fp16", verify=False)
+    assert seen["cache_dir"] is None
+
+
+def test_transient_failure_retries_then_succeeds(tmp_path, monkeypatch):
+    attempts = {"n": 0}
+
+    def flaky(repo, filename, token=None, cache_dir=None, **kw):
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise ConnectionError("CDN hung")
+        p = tmp_path / "z.bin"
+        p.write_bytes(b"z")
+        return str(p)
+
+    monkeypatch.setattr("darlun.engine.download.hf_hub_download", flaky)
+    monkeypatch.setattr("darlun.engine.download.time.sleep", lambda s: None)
+    paths = download_model(ENTRY, dest=None, variant="fp16", verify=False)
+    assert len(paths) == 1 and attempts["n"] == 3
+
+
+def test_persistent_failure_raises_after_retries(tmp_path, monkeypatch):
+    def dead(repo, filename, token=None, cache_dir=None, **kw):
+        raise ConnectionError("CDN down")
+
+    monkeypatch.setattr("darlun.engine.download.hf_hub_download", dead)
+    monkeypatch.setattr("darlun.engine.download.time.sleep", lambda s: None)
+    with pytest.raises(RuntimeError, match="after 3 attempts"):
+        download_model(ENTRY, dest=None, variant="fp16", verify=False, retries=3)

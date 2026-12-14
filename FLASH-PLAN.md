@@ -262,6 +262,22 @@ M0 is one afternoon on owl and can run while M1 skeleton work proceeds locally
    M4; jobs/SSE/download plumbing carries over).
 5. **CLI: `flash` and `darlun` both** (spec name + package alias); package
    stays `darlun`.
+6. **Runtime stack: HYBRID (operator, 2026-12-14, post-M1).** diffusers model
+   *definitions* become a runtime dependency (pinned `diffusers<0.44,>=0.36`,
+   validated on 0.43.0); FLASH keeps owning the loop (denoise scheduling,
+   step timing), loading (catalog sources → streaming), quant paths, CUDA
+   graphs, embedding cache, watchdog, metrics, API. Measured on owl:
+   torch 506MB VmRSS/264MB anon → +diffusers+transformers 700/365 (+101MB
+   anon — inside the 512MB soft line with headroom for weights-in-transit).
+   Consequences: no per-model port work (UNet/VAE/TE come from diffusers,
+   identity keymaps verified — lightning checkpoint = 1680 plain
+   `UNet2DConditionModel` keys), oracle discipline shifts from bit-exact
+   ports to **golden determinism tests** (same seed+prompt → identical
+   pixels) + RSS/latency budgets as the correctness gates. The "own the
+   math" philosophy survives where it pays: arena, loader, quant kernels,
+   GGUF io, scheduler/step loop. Per-model "port it fully" (drop diffusers
+   defs) stays an option for FLUX M3 if diffusers' placement machinery ever
+   costs us latency or RAM.
 
 ## 10. Deploy/test flow (verified today)
 

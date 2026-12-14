@@ -67,21 +67,97 @@ models:
       patch: 1                 # UNet attends on the latent grid (conservative)
       workspace_factor: 8.0
     variants:
-      fp16:
-        weights_bytes: 6600000000
+      fp16:                    # verified against the HF API 2026-12-14 (sizes in bytes)
+        weights_bytes: 6900000000
         sources:
+          # distilled UNet — full-weight replacement, diffusers-identity keys
+          # (1680 F16 tensors, verified by header inspection on owl)
           - repo: ByteDance/SDXL-Lightning
             file: sdxl_lightning_4step_unet.safetensors
             format: safetensors
+            bytes: 5135149736
+            verified: true
+          # base-SDXL components (TEs + VAE + configs + tokenizers)
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: text_encoder/model.fp16.safetensors
+            format: safetensors
+            bytes: 246144152
+            verified: true
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: text_encoder/config.json
+            format: safetensors
+            bytes: 565
+            verified: true
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: text_encoder_2/model.fp16.safetensors
+            format: safetensors
+            bytes: 1389382176
+            verified: true
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: text_encoder_2/config.json
+            format: safetensors
+            bytes: 575
             verified: true
           - repo: stabilityai/stable-diffusion-xl-base-1.0
             file: vae/diffusion_pytorch_model.fp16.safetensors
             format: safetensors
-            verified: false    # exact filename — resolve in M2
+            bytes: 167335342
+            verified: true
           - repo: stabilityai/stable-diffusion-xl-base-1.0
-            file: text_encoder/... + text_encoder_2/...
+            file: vae/config.json
             format: safetensors
-            verified: false
+            bytes: 642
+            verified: true
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: unet/config.json        # architecture only — weights come from lightning
+            format: safetensors
+            bytes: 1680
+            verified: true
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: scheduler/scheduler_config.json   # EulerDiscrete, scaled_linear betas
+            format: safetensors
+            bytes: 479
+            verified: true
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: tokenizer/vocab.json
+            format: safetensors
+            bytes: 1059962
+            verified: true
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: tokenizer/merges.txt
+            format: safetensors
+            bytes: 524619
+            verified: true
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: tokenizer/tokenizer_config.json
+            format: safetensors
+            bytes: 737
+            verified: true
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: tokenizer/special_tokens_map.json
+            format: safetensors
+            bytes: 472
+            verified: true
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: tokenizer_2/vocab.json
+            format: safetensors
+            bytes: 1059962
+            verified: true
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: tokenizer_2/merges.txt
+            format: safetensors
+            bytes: 524619
+            verified: true
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: tokenizer_2/tokenizer_config.json
+            format: safetensors
+            bytes: 725
+            verified: true
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: tokenizer_2/special_tokens_map.json
+            format: safetensors
+            bytes: 460
+            verified: true
 
   sana:
     display: SANA (draft tier)

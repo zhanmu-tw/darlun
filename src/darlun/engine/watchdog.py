@@ -24,6 +24,7 @@ from typing import Callable
 
 DEFAULT_LIMIT_MB = 1024
 DEFAULT_SOFT_MB = 512
+DEFAULT_LOAD_LIMIT_MB = 2048   # spec §2: transient during weight load
 DEFAULT_INTERVAL_S = 2.0
 
 _KEYS = ("VmRSS", "RssAnon", "RssFile", "RssShmem")
@@ -59,6 +60,7 @@ class RSSWatchdog:
         on_soft: Callable[[dict], None] | None = None,
         metrics=None,
         reader: Callable[[], dict[str, int]] = read_rss_mb,
+        load_limit_mb: int = DEFAULT_LOAD_LIMIT_MB,
     ):
         self.limit_mb = limit_mb
         self.soft_mb = soft_mb
@@ -72,6 +74,16 @@ class RSSWatchdog:
         self.last: dict[str, int] = {}
         self.violations: list[dict] = []
         self._soft_warned = False
+        # Load phase: spec §2 allows ≤2GB transient while weights stream in;
+        # the steady ceiling (limit_mb) applies once generation starts.
+        self.load_limit_mb = load_limit_mb
+        self.phase = "steady"
+
+    def set_phase(self, phase: str) -> None:
+        """'loading' relaxes the hard ceiling to load_limit_mb (transient);
+        'steady' (default) enforces limit_mb."""
+        assert phase in ("loading", "steady"), phase
+        self.phase = phase
 
     # -- checking ----------------------------------------------------------
 
@@ -80,15 +92,16 @@ class RSSWatchdog:
         self.last = self._reader()
         rss = self.last.get("vmrss", 0)
         anon = self.last.get("rssanon", 0)
-        if rss > self.limit_mb:
+        limit = self.load_limit_mb if self.phase == "loading" else self.limit_mb
+        if rss > limit:
             rec = {"kind": "hard", "vmrss_mb": rss, "rssanon_mb": anon,
-                   "limit_mb": self.limit_mb, "ts": round(time.time(), 3)}
+                   "limit_mb": limit, "phase": self.phase, "ts": round(time.time(), 3)}
             self.violations.append(rec)
             if self.metrics:
                 self.metrics.event("rss_violation", **rec)
             self.on_violation()
             return rec
-        if anon > self.soft_mb and not self._soft_warned:
+        if self.phase == "steady" and anon > self.soft_mb and not self._soft_warned:
             self._soft_warned = True
             rec = {"kind": "soft", "vmrss_mb": rss, "rssanon_mb": anon,
                    "soft_mb": self.soft_mb, "ts": round(time.time(), 3)}

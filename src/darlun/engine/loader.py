@@ -65,6 +65,81 @@ def _fadvise_dontneed(path: str | Path) -> None:
         pass  # non-Linux / unsupported fs — best effort
 
 
+def assign_model_safetensors(model: torch.nn.Module, path: str | Path,
+                             device: str | torch.device = "cpu",
+                             dtype: torch.dtype | None = None,
+                             drop_cache: bool = True) -> LoadReport:
+    """Stream safetensors into a model — one tensor at a time, straight to
+    ``device`` (the hybrid-runtime load path, FLASH-PLAN.md §9.6).
+
+    Pair with meta init for zero host-RAM construction::
+
+        with torch.device("meta"):
+            unet = UNet2DConditionModel(**cfg)
+        assign_model_safetensors(unet, path, device="cuda", dtype=torch.float16)
+
+    Each tensor is read from the mmap'd file, moved to ``device``, and the
+    source page dropped — peak host RAM is ~one tensor regardless of file
+    size. Raises ``KeyError`` listing the offending source keys when the
+    file doesn't cover the model (fail loud, never serve half a weight).
+    """
+    from safetensors import safe_open
+
+    rep = LoadReport(path=str(path), format="safetensors")
+    rep.rss_start_mb = read_rss_mb().get("vmrss", 0)
+    t0 = time.time()
+    dev = torch.device(device)
+
+    def _slot(model: torch.nn.Module, name: str):
+        mod_name, _, attr = name.rpartition(".")
+        return (model.get_submodule(mod_name) if mod_name else model), attr
+
+    params = {n: _slot(model, n) for n, _ in model.named_parameters()}
+    buffers = {n: _slot(model, n) for n, _ in model.named_buffers()}
+
+    with safe_open(str(path), framework="pt") as f:
+        for src in f.keys():
+            data = f.get_tensor(src)  # mmap-backed; faults on read
+            rep.largest_tensor_mb = max(rep.largest_tensor_mb,
+                                        data.numel() * data.element_size() / 2**20)
+            moved = data.to(device=dev, dtype=dtype) if dtype is not None else data.to(device=dev)
+            if src in params:
+                parent, attr = params[src]
+                parent._parameters[attr] = torch.nn.Parameter(moved, requires_grad=False)
+            elif src in buffers:
+                parent, attr = buffers[src]
+                parent._buffers[attr] = moved
+            else:
+                raise KeyError(f"{path}: tensor {src!r} has no slot in the model "
+                               f"(checkpoint/model mismatch)")
+            rep.tensors += 1
+            rep.bytes += data.numel() * data.element_size()
+            del data, moved
+
+    stranded = [n for n, p in model.named_parameters() if p.is_meta]
+    if stranded:
+        raise KeyError(f"{path}: model params missing from checkpoint: {stranded[:5]} "
+                       f"({len(stranded)} total)")
+    # Non-persistent buffers (e.g. CLIP's position_ids) are never in
+    # checkpoints — materialize them on the target device instead of
+    # leaving meta tensors (forward would hit a device mismatch).
+    for n, b in model.named_buffers():
+        if not b.is_meta:
+            continue
+        parent, attr = _slot(model, n)
+        if n.endswith("position_ids"):
+            parent._buffers[attr] = (torch.arange(b.shape[-1], device=dev)
+                                     .expand(b.shape).contiguous())
+        else:
+            parent._buffers[attr] = torch.zeros(b.shape, dtype=b.dtype, device=dev)
+            rep.notes.append(f"buffer {n} materialized as zeros (not in checkpoint)")
+    rep.seconds = time.time() - t0
+    if drop_cache:
+        _fadvise_dontneed(path)
+    rep.rss_end_mb = read_rss_mb().get("vmrss", 0)
+    return rep
+
+
 # -- planning ------------------------------------------------------------------
 
 

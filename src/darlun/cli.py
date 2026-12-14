@@ -95,17 +95,25 @@ def run_generation(args) -> int:
 
     from .engine.metrics import Metrics
     from .engine.registry import get_pipeline
+    from .engine.watchdog import RSSWatchdog
 
     metrics = Metrics(path=args.metrics or "flash-metrics.jsonl")
     metrics.event("run_start", model=model_name, prompt=args.prompt, seed=seed,
                   steps=steps, width=args.width, height=args.height,
                   variant=args.variant, device=args.device)
 
-    pipe = get_pipeline(model_name, variant=args.variant, device=args.device)
+    watchdog = RSSWatchdog(metrics=metrics)
+    watchdog.start()
+    watchdog.set_phase("loading")   # spec §2: ≤2GB transient during weight load
+    try:
+        pipe = get_pipeline(model_name, variant=args.variant, device=args.device)
+    finally:
+        watchdog.set_phase("steady")
     from .engine.pipeline import generate_timed
 
     result = generate_timed(pipe, " ".join(args.prompt), seed=seed, steps=steps,
                             width=args.width, height=args.height, metrics=metrics)
+    watchdog.stop()
     out.parent.mkdir(parents=True, exist_ok=True)
     result.image.save(out)
     metrics.event("run_done", out=str(out), **result.headline())

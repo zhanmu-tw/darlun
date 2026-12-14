@@ -89,6 +89,40 @@ def test_thread_starts_and_stops():
     assert n >= 1
 
 
+def test_loading_phase_relaxes_hard_limit(tmp_path):
+    """Spec §2: ≤2GB transient during load; the 1GB ceiling is steady-state."""
+    w = RSSWatchdog(limit_mb=1024, load_limit_mb=2048,
+                    reader=_fake_status(tmp_path, 1500, 300),
+                    on_violation=lambda: None)
+    w.set_phase("loading")
+    assert w.check() is None            # 1500 > 1024 but < 2048 → tolerated
+    w.set_phase("steady")
+    rec = w.check()
+    assert rec is not None and rec["kind"] == "hard"
+    assert rec["phase"] == "steady"
+
+
+def test_loading_phase_violation_beyond_load_limit(tmp_path):
+    w = RSSWatchdog(limit_mb=1024, load_limit_mb=2048,
+                    reader=_fake_status(tmp_path, 2500, 300),
+                    on_violation=lambda: None)
+    w.set_phase("loading")
+    rec = w.check()
+    assert rec is not None and rec["limit_mb"] == 2048
+
+
+def test_soft_anon_warning_suppressed_during_loading(tmp_path):
+    soft = []
+    w = RSSWatchdog(limit_mb=4096, soft_mb=512,
+                    reader=_fake_status(tmp_path, 700, 600),
+                    on_soft=lambda r: soft.append(r))
+    w.set_phase("loading")
+    assert w.check() is None            # transient buffers don't warn
+    w.set_phase("steady")
+    assert w.check() is not None        # …but the same sample warns once steady
+    assert len(soft) == 1
+
+
 def test_reader_error_does_not_kill_thread(tmp_path):
     def bad_reader():
         raise OSError("/proc unavailable")

@@ -212,8 +212,11 @@ def run_server(host: str = "127.0.0.1", port: int = 8080, model: str = "auto",
     metrics = Metrics(path=metrics_path or "flash-metrics.jsonl")
     watchdog = RSSWatchdog(metrics=metrics)
     watchdog.start()
-
-    pipeline = get_pipeline(name, variant=variant, device=device)
+    watchdog.set_phase("loading")   # spec §2: ≤2GB transient during weight load
+    try:
+        pipeline = get_pipeline(name, variant=variant, device=device)
+    finally:
+        watchdog.set_phase("steady")
     handle = EngineHandle(pipeline=pipeline, metrics=metrics, watchdog=watchdog,
                           model_name=name, variant=variant)
     metrics.event("server_start", model=name, variant=variant, host=host, port=port)

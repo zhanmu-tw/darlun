@@ -10,11 +10,15 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-# Lean runtime by design: host RAM is a correctness property (spec §2), so
-# every dependency here earns its import cost. diffusers/transformers are
-# DEV-ORACLE only (extras.oracle), never runtime.
+# Hybrid runtime (decision 2026-12-14, FLASH-PLAN.md §9.6): diffusers model
+# definitions are a runtime dependency; FLASH owns the loop, loading, quant,
+# cache, watchdog. Host RAM is still a correctness property (spec §2), so
+# every dependency earns its import cost — diffusers+transformers measured
+# at +101MB anon on owl, inside the 512MB soft line.
 dependencies = [
     "torch>=2.1.0",
+    "diffusers>=0.36,<0.44",   # pinned: validated 0.43.0 on the M0 spike
+    "transformers>=4.41",      # 5.27 validated on owl spike venv
     "safetensors>=0.4.0",
     "tokenizers>=0.15",
     "numpy>=1.24",
@@ -25,11 +29,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Correctness oracle — DEV/TEST ONLY, never imported by the serving path.
+# Dev oracles — never imported by the serving path.
 oracle = [
-    "diffusers",
-    "transformers",
-    "accelerate",
     "gguf>=0.13",   # numpy dequant oracle for GGUF io tests
 ]
 # Serving: OpenAI-compat shim + dashboard (M2/M4).

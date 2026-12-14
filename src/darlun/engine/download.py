@@ -9,10 +9,17 @@ read, so it's on by default with an explicit escape hatch.
 from __future__ import annotations
 
 import hashlib
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from huggingface_hub import hf_hub_download, model_info
+
+# The HF CDN stalls under load (observed 2026-12-14: hung connections, no
+# progress for 40min). hf_hub_download resumes from .incomplete, so retrying
+# is cheap; give up loudly only after this many attempts.
+DOWNLOAD_RETRIES = 5
+RETRY_BACKOFF_S = 5.0
 
 
 @dataclass(frozen=True)
@@ -74,20 +81,49 @@ def _hf_sha256(repo: str, filename: str) -> str | None:
     return None
 
 
-def download_model(entry: dict, dest: str | Path, variant: str | None = None,
-                   token: str | None = None, verify: bool = True) -> list[Path]:
-    """Fetch every source of a variant into ``dest`` (HF cache layout).
+def _fetch_with_retries(repo: str, filename: str, token: str | None,
+                        cache_dir: str | None, retries: int = DOWNLOAD_RETRIES):
+    """hf_hub_download with resume-on-stall retries (CDN hangs are routine).
 
-    Returns the local file paths in catalog order. Raises on missing layout,
-    pending variants, or checksum mismatch — never silently serves a
-    corrupt/partial weight file (spec §6.2).
+    A hung connection raises (read timeout); hf_hub_download resumes from
+    the .incomplete partial, so each retry continues where it died.
     """
-    dest = Path(dest)
-    dest.mkdir(parents=True, exist_ok=True)
+    import os
+    os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")  # stall → error in 60s
+    last: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            return hf_hub_download(repo, filename, token=token, cache_dir=cache_dir)
+        except Exception as e:  # noqa: BLE001 — any transfer error is retryable
+            last = e
+            if attempt < retries:
+                time.sleep(RETRY_BACKOFF_S * attempt)
+    raise RuntimeError(f"download failed after {retries} attempts: "
+                       f"{repo}/{filename}: {last}") from last
+
+
+def download_model(entry: dict, dest: str | Path | None = None,
+                   variant: str | None = None, token: str | None = None,
+                   verify: bool = True, retries: int = DOWNLOAD_RETRIES) -> list[Path]:
+    """Fetch every source of a variant; return local paths in catalog order.
+
+    ``dest=None`` (default) → the standard HF cache (HF_HOME / ~/.cache), so
+    the engine reuses whatever the operator's cache already holds. A ``dest``
+    is an isolated cache root (files land under ``dest/_hf``).
+
+    Raises on missing layout, pending variants, persistent transfer failure,
+    or checksum mismatch — never silently serves a corrupt/partial weight
+    file (spec §6.2).
+    """
+    cache_dir = None
+    if dest is not None:
+        dest = Path(dest)
+        dest.mkdir(parents=True, exist_ok=True)
+        cache_dir = str(dest / "_hf")
     out: list[Path] = []
     for src in resolve_sources(entry, variant):
-        path = Path(hf_hub_download(src.repo, src.filename, token=token,
-                                    cache_dir=str(dest / "_hf")))
+        path = Path(_fetch_with_retries(src.repo, src.filename, token, cache_dir,
+                                        retries=retries))
         if verify:
             want = _hf_sha256(src.repo, src.filename)
             if want:
