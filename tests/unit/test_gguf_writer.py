@@ -1,9 +1,9 @@
 """Q8_0 quantizer + GGUF writer round-trip through the real reader.
 
-The writer exists to feed a quantized text encoder into the *existing* GGUF read
-path, so the oracle here is that reader: write_gguf -> GgufSeeker.get() ->
-dequantize. Quantized 2-D weights must land within Q8 tolerance of the original;
-1-D norms/biases pass through bit-exact (they stay lossless).
+The writer exists to feed quantized weights into FLASH's GGUF load path, so
+the oracle here is the format reader: write_gguf -> GgufFile.read_tensor ->
+dequantize. Quantized 2-D weights must land within Q8 tolerance of the
+original; 1-D norms/biases pass through bit-exact (they stay lossless).
 """
 
 from __future__ import annotations
@@ -12,14 +12,15 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from darlun.engine.io.gguf_seeker import GgufSeeker  # noqa: E402
+from darlun.engine.io.gguf import GgufFile  # noqa: E402
 from darlun.engine.io.gguf_writer import quantize_q8_0, write_gguf  # noqa: E402
 
 
 def _roundtrip(tmp_path, tensors):
-    write_gguf(tmp_path / "m.gguf", list(tensors.items()))
-    seeker = GgufSeeker(tmp_path / "m.gguf")
-    return {k: seeker.get(k) for k in tensors}
+    path = tmp_path / "m.gguf"
+    write_gguf(path, list(tensors.items()))
+    with GgufFile(path) as f:
+        return {k: f.read_tensor(f[k]) for k in tensors}
 
 
 def test_weight_q8_roundtrip_within_tolerance(tmp_path):
