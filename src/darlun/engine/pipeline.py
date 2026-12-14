@@ -79,12 +79,16 @@ class GenerationResult:
 
 def generate_timed(pipe: Pipeline, prompt: str, *, seed: int, steps: int | None = None,
                    width: int = 1024, height: int = 1024, cache=None,
-                   metrics=None, **encode_kw) -> GenerationResult:
+                   metrics=None, phase_cb=None, **encode_kw) -> GenerationResult:
     """Run encode → denoise → decode with phase timing + JSONL emission.
 
     ``cache``: EmbeddingCache for repeat prompts (spec §7.5: a cache hit skips
     text encoding entirely). Defaults to the pipeline's own ``cache`` attribute
     when it has one, so callers don't have to wire it by hand.
+
+    ``phase_cb(phase, step, total)``: coarse progress hook for job queues /
+    dashboards. Phases: ``encode`` (skipped on cache hit), ``denoise`` (once
+    per step, ``step`` 0-based), ``decode``.
     """
     from .watchdog import read_rss_mb
 
@@ -107,17 +111,27 @@ def generate_timed(pipe: Pipeline, prompt: str, *, seed: int, steps: int | None 
             embeds = cached
             cache_hit = True
     if embeds is None:
+        if phase_cb is not None:
+            phase_cb("encode", 0, 1)
         embeds = pipe.encode(prompt, **encode_kw)
         if cache is not None and key is not None:
             cache.put(key, tuple(embeds))
     encode_s = time.perf_counter() - t0
 
     per_step: list[float] = []
+
+    def _step(i: int, dt: float) -> None:
+        per_step.append(dt)
+        if phase_cb is not None:
+            phase_cb("denoise", i, steps)
+
     t0 = time.perf_counter()
     latents = pipe.denoise(embeds, seed=seed, steps=steps, width=width, height=height,
-                           step_cb=lambda i, dt: per_step.append(dt))
+                           step_cb=_step)
     denoise_s = time.perf_counter() - t0
 
+    if phase_cb is not None:
+        phase_cb("decode", 0, 1)
     t0 = time.perf_counter()
     image = pipe.decode(latents)
     decode_s = time.perf_counter() - t0

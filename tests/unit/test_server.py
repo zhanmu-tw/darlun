@@ -130,3 +130,81 @@ def test_last_generation_tracked(client):
     assert h["last_generation"]["seed"] == 5
     assert h["last_generation"]["steps"] == 2
     assert "time_to_final_image" in h["last_generation"]
+
+
+# --- dashboard + jobs (M4 rewire) ---
+
+def test_root_redirects_to_dashboard(client):
+    c, _ = client
+    r = c.get("/", follow_redirects=False)
+    assert r.status_code in (302, 307)
+    assert r.headers["location"] == "/dashboard"
+
+
+def test_dashboard_renders_with_model_substituted(client):
+    c, _ = client
+    r = c.get("/dashboard")
+    assert r.status_code == 200
+    assert "flux-schnell" in r.text           # __MODEL__ substituted
+    assert "__MODEL__" not in r.text
+    assert "__FAMILY__" not in r.text
+    assert "editform" not in r.text           # old edit UI is gone
+    assert "negprompt" not in r.text          # guidance-free: no negative prompt
+
+
+def test_health_reports_family_capabilities_and_queue(client):
+    c, _ = client
+    h = c.get("/health").json()
+    assert h["family"] == "flux-schnell"      # handle set no family → model name
+    assert h["capabilities"] == ["text-to-image"]
+    assert h["queued"] == 0
+    assert h["running"] == 0
+
+
+def test_job_lifecycle_submit_status_download(client):
+    import time as _time
+
+    c, _ = client
+    r = c.post("/v1/images/jobs",
+               json={"prompt": "a cat", "seed": 7, "width": 64, "height": 64})
+    assert r.status_code == 202
+    job_id = r.json()["job_id"]
+
+    job = {}
+    for _ in range(200):                      # daemon worker: poll till done
+        job = c.get(f"/v1/images/jobs/{job_id}").json()
+        if job["status"] in ("succeeded", "failed"):
+            break
+        _time.sleep(0.05)
+    assert job["status"] == "succeeded", job.get("error")
+    png = base64.b64decode(job["result_b64"][0])
+    assert png[:4] == b"\x89PNG"
+
+    r = c.get(f"/v1/images/jobs/{job_id}/download")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/png"
+    assert r.content == png
+
+    ids = [j["id"] for j in c.get("/v1/images/jobs?limit=5").json()["jobs"]]
+    assert job_id in ids
+
+
+def test_job_rejects_bad_prompt(client):
+    c, _ = client
+    assert c.post("/v1/images/jobs", json={"prompt": " "}).status_code == 400
+    assert c.get("/v1/images/jobs/nope").status_code == 404
+
+
+def test_dashboard_stream_sse(client):
+    import json as _json
+
+    c, _ = client
+    with c.stream("GET", "/dashboard/stream") as r:
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("text/event-stream")
+        for line in r.iter_lines():
+            if line.startswith("data: "):
+                state = _json.loads(line[len("data: "):])
+                assert state["health"]["model"] == "flux-schnell"
+                assert "system" in state and "engine" in state and "jobs" in state
+                break

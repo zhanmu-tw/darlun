@@ -11,10 +11,10 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 # Hybrid runtime (decision 2026-12-14, FLASH-PLAN.md §9.6): diffusers model
-# definitions are a runtime dependency; FLASH owns the loop, loading, quant,
-# cache, watchdog. Host RAM is still a correctness property (spec §2), so
-# every dependency earns its import cost — diffusers+transformers measured
-# at +101MB anon on owl, inside the 512MB soft line.
+# definitions are a runtime dependency; DARLUN owns the loop, loading, quant,
+# cache, watchdog. Host RAM is a correctness property (spec §2), so every
+# dependency earns its import cost — the RSS budget (2GB hard + zero growth
+# after warmup) is measured, not aspirational.
 dependencies = [
     "torch>=2.1.0",
     "diffusers>=0.36,<0.44",   # pinned: validated 0.43.0 on the M0 spike
@@ -51,7 +51,7 @@ darlun = "darlun.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-darlun = ["catalog/*.yaml"]
+darlun = ["catalog/*.yaml", "server/static/*.html", "server/static/fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

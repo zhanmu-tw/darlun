@@ -1,4 +1,4 @@
-# FLASH catalog — model registry (FLASH-PLAN.md §4).
+# DARLUN catalog — model registry (FLASH-PLAN.md §4).
 #
 # Sources verified against the HF API on 2026-12-14 (gating + file names +
 # sizes). `verified: false` = resolve before first download. Steps are the

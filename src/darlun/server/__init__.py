@@ -1,1 +1,1 @@
-"""DARLUN server package — API + shim (dashboard lands in M4)."""
+"""DARLUN server package — API + shim + embedded dashboard."""
