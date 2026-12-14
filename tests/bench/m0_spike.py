@@ -77,7 +77,7 @@ _T0 = time.time()
 
 def probe_sdxl(resolutions=((1024, 1024), (768, 768)), steps=4, runs=3):
     torch = require_gpu()
-    from diffusers import StableDiffusionXLPipeline, Unet2DConditionModel
+    from diffusers import StableDiffusionXLPipeline, UNet2DConditionModel
     from huggingface_hub import hf_hub_download
 
     emit(model="sdxl-lightning-4step", steps=steps, dtype="fp16", cfg=0.0)
@@ -97,7 +97,7 @@ def probe_sdxl(resolutions=((1024, 1024), (768, 768)), steps=4, runs=3):
         keys = list(f.keys())
     emit(unet_keys=len(keys), sample_keys=keys[:3])
     state = st.load_file(unet_path)
-    unet = Unet2DConditionModel.from_config(pipe.unet.config)
+    unet = UNet2DConditionModel.from_config(pipe.unet.config)
     missing, unexpected = unet.load_state_dict(state, strict=False)
     emit(unet_swap=True, missing=len(missing), unexpected=len(unexpected),
          missing_sample=missing[:3], unexpected_sample=unexpected[:3])

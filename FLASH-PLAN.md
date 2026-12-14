@@ -247,18 +247,21 @@ draft→refine, ControlNet, inpainting, editing.
 M0 is one afternoon on owl and can run while M1 skeleton work proceeds locally
 (no GPU needed for skeleton unit tests).
 
-## 9. Decisions needed from operator
+## 9. Decisions — RESOLVED (operator, 2026-12-14)
 
-1. **Legacy engines** → `legacy/engines` branch, main rebuilt. (Recommended:
-   archive; history keeps Klein/Qwen fully reachable, including the edit work.)
-2. **HF token on owl?** Everything M0 needs is ungated (source map §4): SDXL-
-   Lightning, FLUX fp16/GGUF/W4A4 mirrors, text encoders. A token is only
-   needed for the official `black-forest-labs/FLUX.1-schnell` (click-approve)
-   → mainly the FLUX VAE. Nice-to-have, not a blocker.
-3. **OpenAI-compat shim** (`/v1/images/generations`) for existing agents /
-   OpenWebUI, or FLASH-only API per spec? (Recommend: spec API first; shim is
-   a thin adapter we can add in M4 — old clients keep working later.)
-4. **CLI name**: `flash` per spec, package stays `darlun` (repo unchanged). OK?
+1. **Legacy engines: deleted, not archived.** No `legacy/engines` branch —
+   git history is the only archive. Main becomes FLASH outright.
+2. **HF token:** not needed for M0 (all ungated mirrors, §4). Token later
+   only for the official FLUX VAE if the operator provides one.
+3. **RSS budget: 1GB ceiling confirmed.** Enforce `VmRSS ≤ 1GB` hard (abort on
+   violation); `RssAnon` + full breakdown reported in `/health` as diagnostics
+   (anon is the number that protects the LLM co-tenant; soft-warn past 512MB).
+4. **API: spec endpoints + OpenAI shim + dashboard.** `POST /generate`,
+   `GET /health` per spec, plus `/v1/images/generations` compat for existing
+   agents/OpenWebUI. Embedded dashboard stays (rewired to the new engine in
+   M4; jobs/SSE/download plumbing carries over).
+5. **CLI: `flash` and `darlun` both** (spec name + package alias); package
+   stays `darlun`.
 
 ## 10. Deploy/test flow (verified today)
 
