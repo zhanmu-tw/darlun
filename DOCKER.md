@@ -219,18 +219,28 @@ disturb). On a single-GPU box, drop to `device_ids: ["0"]` or `count: all`.
 
 ---
 
-## 8. Build / test checklist
+## 8. Build / test checklist — verified on owl, 2026-12-14 (`493c3c3`)
 
-- [ ] `docker build -t darlun:dev .`
-- [ ] `docker compose up` → watch first-run download in `docker logs`
-- [ ] `curl :8080/health` → model, RSS within the (renegotiated) 2 GB budget
-- [ ] `curl :8080/generate -d '{"prompt":"a purple cat…","seed":42}'` → PNG
-- [ ] `curl :8080/v1/images/generations` (OpenAI shim) → b64 image
-- [ ] `/dashboard` renders, generate button works
-- [ ] determinism: same seed+prompt twice → identical PNG bytes
-- [ ] RSS flat across generations (zero-growth guarantee holds in-container)
-- [ ] GPU1 used, GPU0 untouched (`nvidia-smi` during a generation)
-- [ ] restart container → weights cached, no re-download
+- [x] `docker build -t darlun:dev .`
+- [x] `docker compose up` → boot log shows weights resolution (cache hit on
+      seeded volume: "weights ready: 17 files", no re-download)
+- [x] `curl :8090/health` → model + family + capabilities + VRAM; RSS within
+      budget. **Contract revised (`493c3c3`): the 2 GB hard ceiling keys on
+      RssAnon** (unreclaimable heap ≈ 1.42GB steady); VmRSS is informational
+      (~1.99GB — it counts reclaimable file-cache: weight mmap + lib mappings)
+- [x] `curl :8090/generate -d '{"prompt":"a purple cat…","seed":42}'` → PNG
+      (mean 125 / std 31.9 — real image)
+- [x] `curl :8090/v1/images/generations` (OpenAI shim) → valid b64 PNG
+- [x] `/dashboard` renders (SSE `/dashboard/stream` emits state events)
+- [x] determinism: seed 42 byte-identical across runs **and across container
+      restarts** (sha `c2b87194faa6b541`); seed 7 differs
+- [x] RSS flat across generations — sustained 10-gen run: RssAnon 1423MB
+      flat, zero watchdog violations, RestartCount 0
+- [x] GPU1 used, GPU0 untouched (24010 MiB throughout)
+- [x] restart container → weights cached, no re-download; **load phase now
+      survives the watchdog** (pre-`493c3c3` the VmRSS-keyed abort killed the
+      engine at load: VmRSS 4551–5705MB while RssAnon was 436MB → restart
+      loop; fixed by keying the abort on RssAnon)
 
 ---
 

@@ -351,7 +351,9 @@ placeholders — eyeballed a purple-cat PNG (mean 139 / std 40), seed-divergent.
   (506MB import → 969MB load → 1832MB after gen1 → gen2 unchanged). Allocator
   env tweaks (`expandable_segments`, `CUBLAS_WORKSPACE_CONFIG`) don't move it.
   New contract: **VmRSS ≤ 2048MB hard-abort + RssAnon ≤ 1600MB soft-warn +
-  zero-growth-after-warmup** (gen2 RSS ≤ gen1 RSS + 64MB). The guarantee that
+  zero-growth-after-warmup** (gen2 RSS ≤ gen1 RSS + 64MB). *(Superseded
+  `493c3c3` — container run showed VmRSS keys on reclaimable page-cache;
+  abort now on RssAnon. See "Watchdog metric revised" below.)* The guarantee that
   matters for the co-tenant is *flatness*, not the absolute floor — the engine
   never grows after the first generation. Watchdog + e2e test pin all three.
 - **Two M2 correctness bugs found & fixed** (both would have shipped black /
@@ -369,3 +371,35 @@ placeholders — eyeballed a purple-cat PNG (mean 139 / std 40), seed-divergent.
   (`device_ids: ["1"]`; GPU0 = LLM co-tenant, never touched). Dashboard
   rewire pulled forward from M4 (jobs.py restored, SSE state stream, memory
   cards reworked to VRAM/host-RAM/cache).
+- **Container e2e on owl — checklist 11/11 (`493c3c3`)**: build + compose up
+  green; boot cache-hit ("weights ready: 17 files", no 6.5GB re-pull);
+  /health + /generate (mean 125 / std 31.9) + OpenAI shim + dashboard/SSE;
+  determinism seed-42 byte-identical **across container restarts** (sha
+  `c2b87194faa6b541`), seed-7 divergent; GPU0 flat at 24010 MiB throughout;
+  restart → cache hit, healthy in ~25s.
+- **Container RSS floor**: boot ~1171MB VmRSS / ~711MB anon → post-gen
+  steady **~1995MB VmRSS / ~1423MB RssAnon, flat** (sustained 10-gen run:
+  anon 1423MB ±0, zero growth). The +~160MB over the bare e2e harness is the
+  web serving stack (uvicorn/FastAPI/pydantic/httpx) the harness never loads.
+- **Watchdog metric revised — VmRSS → RssAnon (`493c3c3`)**. First container
+  run exposed a restart loop: 3 `rss_violation` aborts (metrics JSONL:
+  `phase=loading vmrss=4551/5705 anon=436`, `phase=steady vmrss=2060
+  anon=1455`). Diagnosis: the hard abort keyed on VmRSS, which counts
+  *reclaimable* file-backed pages — safetensors mmaps the ~5GB weights at
+  load (VmRSS spikes; anon stays 436MB), and ~600MB of torch/CUDA lib
+  mappings straddle the 2048 ceiling at steady. The engine was healthy; the
+  watchdog was aborting on page-cache the kernel hands back instantly. The
+  e2e harness never saw it: it snapshots RSS *after* the mmap munmaps, and
+  never ran the web stack or the continuous sampler around load. Docker
+  added no memory — it forced the first honest continuous measurement.
+  Fix: hard abort + load-limit relax key on **RssAnon** (the unreclaimable
+  heap = the actual co-tenant threat — the watchdog's own docstring
+  rationale); VmRSS demoted to informational (violation records, /health,
+  metrics, dashboard sub-line). Contract: **RssAnon ≤ 2048MB hard-abort +
+  RssAnon ≤ 1600MB soft-warn + zero-growth on anon (gen2 ≤ gen1 + 64MB)**.
+  Regression tests pin the old failure mode (VmRSS 5705 / anon 436 → no
+  abort) at watchdog and /health level. Post-fix: load phase survives,
+  13 gens across checklist + sustained run, zero violations, zero restarts.
+- **Open (minor)**: pre-fix aborts recorded ExitCode=0 despite `os.abort`
+  (default handler) — mechanism unconfirmed under PID 1; moot now that false
+  aborts are fixed, but worth a look if a real violation ever fires.
