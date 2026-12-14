@@ -1,5 +1,6 @@
 """RSS watchdog — budget enforcement (spec §2, decision 2026-12-14:
-VmRSS ≤ 1GB hard/abort, RssAnon ≤ 512MB soft/warn)."""
+RssAnon ≤ limit hard/abort — the unreclaimable heap is the co-tenant threat;
+VmRSS is informational (counts reclaimable file-cache); RssAnon ≤ soft warns)."""
 
 import io
 import json
@@ -47,12 +48,24 @@ def test_under_limit_is_quiet(tmp_path):
 
 def test_hard_violation_invokes_handler(tmp_path):
     called = []
-    w = RSSWatchdog(limit_mb=1024, reader=_fake_status(tmp_path, 1500, 300),
+    w = RSSWatchdog(limit_mb=1024, reader=_fake_status(tmp_path, 1500, 1500),
                     on_violation=lambda: called.append(1))
     rec = w.check()
     assert rec is not None and rec["kind"] == "hard"
+    assert rec["metric"] == "rssanon"
     assert called == [1]
-    assert w.violations[0]["vmrss_mb"] == 1500
+    assert w.violations[0]["rssanon_mb"] == 1500
+
+
+def test_high_vmrss_low_anon_does_not_abort(tmp_path):
+    """Regression for the container restart loop: a big *reclaimable* footprint
+    (weight mmap / library pages → high VmRSS) with a small unreclaimable heap
+    (low RssAnon) must NOT trip the hard abort. The old VmRSS-keyed watchdog
+    killed a healthy engine at load (VmRSS 5705MB, RssAnon 436MB)."""
+    w = RSSWatchdog(limit_mb=2048, reader=_fake_status(tmp_path, 5705, 436),
+                    on_violation=lambda: (_ for _ in ()).throw(AssertionError("aborted!")))
+    assert w.check() is None
+    assert w.violations == []
 
 
 def test_soft_warning_fires_once(tmp_path):
@@ -69,12 +82,13 @@ def test_violation_emits_jsonl(tmp_path):
     s = io.StringIO()
     m = Metrics(stream=s)
     w = RSSWatchdog(limit_mb=1024, metrics=m,
-                    reader=_fake_status(tmp_path, 2000, 300),
+                    reader=_fake_status(tmp_path, 2000, 2000),
                     on_violation=lambda: None)
     w.check()
     line = json.loads(s.getvalue().strip())
     assert line["event"] == "rss_violation"
     assert line["kind"] == "hard"
+    assert line["metric"] == "rssanon"
 
 
 def test_thread_starts_and_stops():
@@ -90,12 +104,13 @@ def test_thread_starts_and_stops():
 
 
 def test_loading_phase_relaxes_hard_limit(tmp_path):
-    """Spec §2: ≤2GB transient during load; the 1GB ceiling is steady-state."""
+    """Spec §2: ≤2GB transient anon during load; the steady ceiling (limit_mb)
+    applies once generation starts. Anon between the two only aborts steady."""
     w = RSSWatchdog(limit_mb=1024, load_limit_mb=2048,
-                    reader=_fake_status(tmp_path, 1500, 300),
+                    reader=_fake_status(tmp_path, 1500, 1500),
                     on_violation=lambda: None)
     w.set_phase("loading")
-    assert w.check() is None            # 1500 > 1024 but < 2048 → tolerated
+    assert w.check() is None            # anon 1500 > 1024 but < 2048 → tolerated
     w.set_phase("steady")
     rec = w.check()
     assert rec is not None and rec["kind"] == "hard"
@@ -104,7 +119,7 @@ def test_loading_phase_relaxes_hard_limit(tmp_path):
 
 def test_loading_phase_violation_beyond_load_limit(tmp_path):
     w = RSSWatchdog(limit_mb=1024, load_limit_mb=2048,
-                    reader=_fake_status(tmp_path, 2500, 300),
+                    reader=_fake_status(tmp_path, 2500, 2500),
                     on_violation=lambda: None)
     w.set_phase("loading")
     rec = w.check()

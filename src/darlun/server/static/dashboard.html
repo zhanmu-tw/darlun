@@ -1,5 +1,5 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><title>Darlun</title><style>
+<html><head><meta charset="utf-8"><title>DARLUN</title><style>
 @font-face{font-family:"Space Grotesk";src:url("/static/fonts/space-grotesk-latin-wght.woff2") format("woff2-variations");font-weight:300 700;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 @font-face{font-family:"Space Grotesk";src:url("/static/fonts/space-grotesk-latin-ext-wght.woff2") format("woff2-variations");font-weight:300 700;font-display:swap;unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
 :root{
@@ -179,7 +179,7 @@ pre.code{background:var(--darlun-code-bg);border:1px solid var(--darlun-line);bo
       <span class="darlun-metric__sub" id="mem-vram-s">…</span>
     </div></div>
     <div class="darlun-card metric-card"><div class="darlun-metric">
-      <span class="darlun-metric__label" title="Process RSS vs the watchdog budget — zero growth after warmup">Host RAM</span>
+      <span class="darlun-metric__label" title="Unreclaimable heap (RssAnon) vs the watchdog budget — the only memory that pressures the co-tenant. VmRSS in the sub-line includes reclaimable file-cache.">Host RAM (anon)</span>
       <span class="darlun-metric__value" id="mem-host-v">–</span>
       <span class="darlun-metric__sub" id="mem-host-s">…</span>
     </div></div>
@@ -344,9 +344,9 @@ function renderMemory(e){
     $('mem-vram-s').textContent =
       `resident · ${(e.vram_reserved_mb/1024).toFixed(1)} GB reserved · ${(e.vram_free_mb/1024).toFixed(1)} GB free`;
   }
-  $('mem-host-v').innerHTML = (e.host_rss_mb/1024).toFixed(2)+'<small>GB</small>';
+  $('mem-host-v').innerHTML = (e.host_rss_anon_mb/1024).toFixed(2)+'<small>GB</small>';
   $('mem-host-s').textContent =
-    `watchdog ${(e.host_limit_mb/1024).toFixed(1)} GB hard · ${(e.host_soft_mb/1024).toFixed(1)} GB soft`;
+    `of ${(e.host_limit_mb/1024).toFixed(1)} GB hard · VmRSS ${(e.host_rss_mb/1024).toFixed(2)} GB`;
   const c = e.cache;
   if(c){
     const rate = c.hit_rate == null ? '—' : Math.round(100*c.hit_rate)+'%';

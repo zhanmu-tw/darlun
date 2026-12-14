@@ -87,7 +87,9 @@ def _health(handle: EngineHandle, manager=None) -> dict:
             "rss_anon_mb": rss.get("rssanon", 0),
             "rss_limit_mb": wd.limit_mb if wd else DEFAULT_LIMIT_MB,
             "rss_soft_mb": wd.soft_mb if wd else DEFAULT_SOFT_MB,
-            "within_budget": rss.get("vmrss", 0) <= (wd.limit_mb if wd else DEFAULT_LIMIT_MB),
+            # budget/abort key on RssAnon (unreclaimable heap); rss_mb (VmRSS)
+            # is informational — it counts reclaimable file-cache, not a threat
+            "within_budget": rss.get("rssanon", 0) <= (wd.limit_mb if wd else DEFAULT_LIMIT_MB),
         },
         "last_generation": handle.last,
     }

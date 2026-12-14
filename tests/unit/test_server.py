@@ -59,6 +59,23 @@ def test_health_is_the_proof_surface(client):
     assert "uptime_s" in h
 
 
+def test_health_budget_keys_on_anon_not_vmrss(client, monkeypatch):
+    """API-level regression for the container restart loop: a huge VmRSS from
+    reclaimable page-cache (weight mmap / lib mappings) with a small RssAnon
+    must still report within_budget — only the unreclaimable heap is the
+    co-tenant threat, and only it gates the budget."""
+    import darlun.server.api as api
+
+    monkeypatch.setattr(api, "read_rss_mb",
+                        lambda *a, **k: {"vmrss": 5705, "rssanon": 436,
+                                         "rssfile": 5100, "rssshmem": 100})
+    c, _ = client
+    h = c.get("/health").json()["host"]
+    assert h["rss_mb"] == 5705            # VmRSS still reported …
+    assert h["rss_anon_mb"] == 436
+    assert h["within_budget"] is True     # … but it doesn't gate the budget
+
+
 def test_generate_returns_png(client):
     c, _ = client
     r = c.post("/generate", json={"prompt": "a cat", "seed": 1, "width": 64, "height": 64})

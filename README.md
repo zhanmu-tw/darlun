@@ -14,7 +14,7 @@ serve an LLM: the engine's host footprint is a **correctness property**, and
 | constraint | value |
 |---|---|
 | GPU | 1× RTX 3090 (24GB, sm_86) — refuses other cards at startup |
-| Host RAM (steady) | VmRSS ≤ 2GB hard (abort); **zero growth after warmup** |
+| Host RAM (steady) | RssAnon ≤ 2GB hard (abort); **zero growth after warmup**. VmRSS informational — counts reclaimable page-cache |
 | Host RAM (load) | ≤ 2GB transient, chunk-streamed |
 | PCIe during denoise | ~0 bytes/step (weights never leave VRAM) |
 | Latency target | p50 ≤ 3s, p95 ≤ 4s @ 1024², 4 steps, warm |

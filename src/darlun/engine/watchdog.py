@@ -2,22 +2,32 @@
 
 The host runs an LLM co-tenant with most RAM committed; growth from this
 engine risks an OOM kill of it. That makes host residency a *correctness
-property*: we assert RSS continuously and abort on violation.
+property*: we assert memory continuously and abort on violation.
 
-Budget (operator decision 2026-12-14, see FLASH-PLAN.md §9):
-  - VmRSS  ≤ 2048 MB  HARD — violation aborts the process
-  - RssAnon ≤ 1600 MB  SOFT — warn only (anon is what actually competes
-    with the co-tenant for reclaimable RAM; file-backed library pages are
-    kernel-reclaimable and counted in VmRSS but don't pressure anyone)
+Budget (operator decision 2026-12-14; revised after containerizing surfaced
+the VmRSS pitfall — see FLASH-PLAN.md §11):
+  - RssAnon ≤ 2048 MB  HARD — violation aborts the process.
+  - RssAnon ≤ 1600 MB  SOFT — warn early, before the hard ceiling.
+  - VmRSS — INFORMATIONAL only (reported in /health + metrics, never aborts).
   - zero-growth-after-warmup is the load-bearing guarantee (asserted in
-    tests/gpu/test_sdxl_e2e.py): steady RSS must be flat across generations.
+    tests/gpu/test_sdxl_e2e.py): steady RssAnon must be flat across gens.
 
-The original spec target (≤512MB / 1GB hard) is unreachable with the hybrid
-torch+diffusers+transformers runtime: measured on owl (torch 2.14.1+cu126),
-the floor is ~506MB after import, ~969MB after weight load, and ~1832MB after
-the first generation (one-time cuBLAS/cuDNN warmup), then FLAT (gen2 == gen1
-to the MB). The 2GB ceiling gives headroom over the measured floor while the
-zero-growth contract is what actually protects the LLM co-tenant from OOM.
+Why the hard abort keys on RssAnon and not VmRSS: VmRSS = anon + file-backed
+pages (RssFile/RssShmem). The file-backed part is kernel-reclaimable
+page-cache — the ~5GB safetensors weight mmap during load, ~600MB of
+torch/CUDA library mappings at steady. It is counted in VmRSS but pressures
+nobody: the kernel hands it back instantly under memory pressure. RssAnon is
+the *unreclaimable* heap — the only memory that truly competes with the
+co-tenant and can OOM-kill it. Aborting on VmRSS killed a healthy engine on
+cache it can always give back (the container restart loop this revision
+fixes: load-phase VmRSS hit 5.7GB while RssAnon was 436MB).
+
+Why not the original ≤1GB target: unreachable with the hybrid
+torch+diffusers+transformers runtime. Measured on owl (torch 2.14.1+cu126),
+the unreclaimable (RssAnon) footprint is ~436MB during load and ~1.45GB
+after the first generation (one-time cuBLAS/cuDNN warmup), then FLAT
+(gen2 == gen1). The 2048MB RssAnon ceiling gives headroom over that floor;
+zero-growth is what actually protects the LLM co-tenant from OOM.
 """
 
 from __future__ import annotations
@@ -49,8 +59,10 @@ def read_rss_mb(proc_status: str = "/proc/self/status") -> dict[str, int]:
 class RSSWatchdog:
     """Daemon-thread RSS monitor.
 
-    ``on_violation`` — called (in the watchdog thread) when VmRSS exceeds
-    ``limit_mb``; default ``os.abort`` (spec: "process aborts if exceeded").
+    ``on_violation`` — called (in the watchdog thread) when RssAnon exceeds
+    the ceiling (``load_limit_mb`` while loading, else ``limit_mb``); default
+    ``os.abort`` (spec: "process aborts if exceeded"). RssAnon, not VmRSS —
+    see the module docstring for why file-backed pages must not trip it.
     ``on_soft``      — called when RssAnon exceeds ``soft_mb`` (warn).
     ``metrics``      — optional Metrics; violations are emitted as JSONL.
     ``reader``       — injection point for tests (default /proc reader).
@@ -93,14 +105,19 @@ class RSSWatchdog:
     # -- checking ----------------------------------------------------------
 
     def check(self) -> dict | None:
-        """One sample + threshold evaluation. Returns a violation record or None."""
+        """One sample + threshold evaluation. Returns a violation record or None.
+
+        Hard abort keys on RssAnon (unreclaimable heap = the co-tenant threat);
+        VmRSS is recorded for context but never triggers (see module docstring).
+        """
         self.last = self._reader()
         rss = self.last.get("vmrss", 0)
         anon = self.last.get("rssanon", 0)
         limit = self.load_limit_mb if self.phase == "loading" else self.limit_mb
-        if rss > limit:
-            rec = {"kind": "hard", "vmrss_mb": rss, "rssanon_mb": anon,
-                   "limit_mb": limit, "phase": self.phase, "ts": round(time.time(), 3)}
+        if anon > limit:
+            rec = {"kind": "hard", "metric": "rssanon", "rssanon_mb": anon,
+                   "vmrss_mb": rss, "limit_mb": limit, "phase": self.phase,
+                   "ts": round(time.time(), 3)}
             self.violations.append(rec)
             if self.metrics:
                 self.metrics.event("rss_violation", **rec)

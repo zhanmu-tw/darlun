@@ -60,9 +60,9 @@ def test_streaming_load_small_host_rss_delta(tmp_path):
     arena = Arena("cuda")
     plan_safetensors(p, arena)
     arena.allocate()
-    rss0 = read_rss_mb()["vmrss"]
+    rss0 = read_rss_mb()["rssanon"]
     rep = load_safetensors(p, arena, device="cuda")
-    rss1 = read_rss_mb()["vmrss"]
+    rss1 = read_rss_mb()["rssanon"]
 
     assert rep.tensors == 16
     for k, v in tensors.items():
