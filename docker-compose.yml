@@ -12,12 +12,14 @@ services:
     environment:
       DARLUN_MODEL: sdxl-lightning   # only built engine until M3 (flux-schnell)
       DARLUN_HOST: 0.0.0.0
-      DARLUN_PORT: "8080"
+      DARLUN_PORT: "8080"            # in-container bind port
       # DARLUN_VARIANT: fp16
       # HF_TOKEN: hf_xxx             # optional: faster pulls + gated repos
       # DARLUN_CACHE_DIR: /models/hf
     ports:
-      - "8080:8080"
+      # host:container — set DARLUN_HOST_PORT (env or .env) if something else
+      # owns 8080 on the host (owl: qengine does → use 8090).
+      - "${DARLUN_HOST_PORT:-8080}:${DARLUN_PORT:-8080}"
     volumes:
       - darlun-models:/models        # weights persist across restarts
     restart: unless-stopped

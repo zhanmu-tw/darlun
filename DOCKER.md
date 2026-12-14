@@ -44,7 +44,8 @@ runs. The `darlun` CLI is the user-facing command — `flash` stays as an alias.
 | `DARLUN_VARIANT` | `--variant` | per-model (fp16) | weight variant |
 | `DARLUN_QUALITY` | `--quality` | — | tier→model, used only if `DARLUN_MODEL` unset |
 | `DARLUN_HOST` | `--host` | `0.0.0.0` (container) | bind host |
-| `DARLUN_PORT` | `--port` | `8080` | bind port |
+| `DARLUN_PORT` | `--port` | `8080` | bind port (in-container) |
+| `DARLUN_HOST_PORT` | (compose only) | `8080` | host-side published port — change when something else owns 8080 (owl: qengine → 8090) |
 | `DARLUN_CACHE_DIR` | `HF_HOME` | `/models/hf` | weights cache root (the volume); entrypoint exports it as `HF_HOME` |
 | `DARLUN_METRICS` | `--metrics` | `/models/darlun-metrics.jsonl` | JSONL metrics path |
 | `DARLUN_VERIFY` | — | `1` | sha256-verify downloads |
