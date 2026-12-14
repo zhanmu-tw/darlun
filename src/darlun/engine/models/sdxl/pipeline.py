@@ -59,9 +59,10 @@ class SdxlLightningPipeline:
 
     def __init__(self, variant: str | None = None, device: str | None = None,
                  *, cache_root: str | Path | None = None, verify: bool = True):
-        from ...catalog import load_catalog
-        from ..cache import EmbeddingCache
-        from ..download import download_model
+        # absolute imports: this module sits 3 levels under the top package
+        from darlun.catalog import load_catalog
+        from darlun.engine.cache import EmbeddingCache
+        from darlun.engine.download import download_model
 
         self.variant = variant or "fp16"
         self.device = torch.device(device) if device else torch.device(
@@ -90,7 +91,7 @@ class SdxlLightningPipeline:
         from transformers import (AutoTokenizer, CLIPTextConfig, CLIPTextModel,
                                   CLIPTextModelWithProjection)
 
-        from ..loader import assign_model_safetensors
+        from darlun.engine.loader import assign_model_safetensors
 
         by_dir: dict[Path, list[Path]] = defaultdict(list)
         for p in paths:
