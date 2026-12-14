@@ -82,11 +82,14 @@ def generate_timed(pipe: Pipeline, prompt: str, *, seed: int, steps: int | None 
                    metrics=None, **encode_kw) -> GenerationResult:
     """Run encode → denoise → decode with phase timing + JSONL emission.
 
-    ``cache``: optional EmbeddingCache — on hit, ``encode`` is skipped
-    (spec §7.5: repeat prompts skip text encoding entirely).
+    ``cache``: EmbeddingCache for repeat prompts (spec §7.5: a cache hit skips
+    text encoding entirely). Defaults to the pipeline's own ``cache`` attribute
+    when it has one, so callers don't have to wire it by hand.
     """
     from .watchdog import read_rss_mb
 
+    if cache is None:
+        cache = getattr(pipe, "cache", None)
     steps = steps if steps is not None else pipe.steps_default
     if steps > getattr(pipe, "max_steps", 8):
         raise ValueError(f"steps={steps} exceeds max {getattr(pipe, 'max_steps', 8)} "
