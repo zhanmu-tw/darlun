@@ -12,6 +12,7 @@
 # Knobs (all optional): DARLUN_MODEL, DARLUN_VARIANT, DARLUN_HOST, DARLUN_PORT
 # (in-container), DARLUN_HOST_PORT (host-published — change if 8080 is taken),
 # DARLUN_CACHE_DIR, DARLUN_METRICS, DARLUN_VERIFY, DARLUN_GPU (device id),
+# DARLUN_STEPS (1..8), DARLUN_PROMPT_ENHANCE (opt-in quality tag),
 # HF_TOKEN (faster/more-reliable pulls + gated repos). See .env.example.
 #
 # GPU: DARLUN_GPU selects the device id (default 1 — on owl the LLM co-tenant
@@ -24,6 +25,8 @@ services:
     environment:
       DARLUN_MODEL: ${DARLUN_MODEL:-sdxl-lightning}   # only built engine until M3
       DARLUN_VARIANT: ${DARLUN_VARIANT:-}             # empty → catalog default
+      DARLUN_STEPS: ${DARLUN_STEPS:-8}                # denoise steps (1..8; off-schedule 8 for geometry)
+      DARLUN_PROMPT_ENHANCE: ${DARLUN_PROMPT_ENHANCE:-}  # opt-in quality tag (on/<suffix>/off)
       DARLUN_HOST: ${DARLUN_HOST:-0.0.0.0}
       DARLUN_PORT: ${DARLUN_PORT:-8080}               # in-container bind port
       DARLUN_CACHE_DIR: ${DARLUN_CACHE_DIR:-/models/hf}

@@ -28,6 +28,12 @@ M2 complete & green. **Container verified end-to-end on owl** (checklist
   VmRSS informational; zero-growth on anon. Verified: load phase survives
   restart, 13 gens (checklist + 10-gen sustained run) zero violations,
   anon 1423MB flat, GPU0 untouched. 138 unit tests green.
+- **Quality defaults (this session)** — "malformed banana" was the model, not
+  the engine (DARLUN ≡ diffusers reference, PSNR 74.91 dB). Two knobs added:
+  `DARLUN_STEPS` (default 8 — runs the 4-step checkpoint off-schedule for
+  more detail, ~1.5s total, inside budget) and `DARLUN_PROMPT_ENHANCE`
+  (default off — opt-in quality tag for terse prompts). See FLASH-PLAN.md
+  §11 "quality defaults". 160 unit tests green.
 
 ## Resume checklist (in order)
 1. M3: nunchaku W4A4 probe on sm_86 — THE open feasibility question for

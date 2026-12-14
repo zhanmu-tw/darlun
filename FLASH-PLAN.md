@@ -403,3 +403,26 @@ placeholders — eyeballed a purple-cat PNG (mean 139 / std 40), seed-divergent.
 - **Open (minor)**: pre-fix aborts recorded ExitCode=0 despite `os.abort`
   (default handler) — mechanism unconfirmed under PID 1; moot now that false
   aborts are fixed, but worth a look if a real violation ever fires.
+
+### 2026-12-14 — quality defaults: steps 8 + opt-in prompt enhancement
+
+- **Reported**: "make a banana" → malformed geometry. Diagnosed as model
+  behavior, not an engine bug — DARLUN output is pixel-identical to the
+  official diffusers SDXL-Lightning reference (PSNR 74.91 dB, per-channel
+  corr 1.0000, seed 42 "a banana" @768²). A 4-step guidance-free distilled
+  model with a bare prompt has no negative prompt to correct anatomy.
+- **Steps default (`DARLUN_STEPS`, default 8)**: measured the 4-step
+  checkpoint across 1/2/4/6/8 steps (seed 42 "a banana" @1024²): mean/std
+  191/30 (1), 182/30 (2), 179/28 (4, distilled), 176/44 (6), 159/65 (8).
+  Higher steps raise contrast/saturation (more detail) and 8 steps still
+  denoises ~0.8s → ~1.5s total, inside the 4s budget. Note this runs the
+  4-step checkpoint *off its distilled schedule* — a deliberate operator
+  quality/latency tradeoff, not the ByteDance recipe; the true 8-step
+  checkpoint (`sdxl_lightning_8step_unet.safetensors`, same 5.13GB size)
+  remains a catalog variant if the off-schedule result ever disappoints.
+- **Prompt enhancement (`DARLUN_PROMPT_ENHANCE`, default off)**: `engine/
+  prompt.py` appends a neutral quality suffix to *terse* prompts (<8 words,
+  no quality/medium keywords). Off by default (engine stays "prompt in,
+  prompt out"); `on` = default suffix, any other string = literal suffix.
+  Applied at the CLI/HTTP boundary before embedding-cache keying → determinism
+  unaffected. Unit-tested (160 unit tests green).

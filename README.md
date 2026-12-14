@@ -29,6 +29,12 @@ darlun "..." --quality fast                           # SDXL-Lightning tier
 darlun serve --port 8080                              # HTTP server + dashboard
 ```
 
+Defaults worth knowing: the engine runs **8 denoise steps** (`DARLUN_STEPS`,
+off the 4-step distilled schedule — there's latency headroom under the 4s
+budget; set `DARLUN_STEPS=4` for the exact ByteDance recipe). Terse prompts
+like `"a banana"` produce weak geometry from a guidance-free distilled model;
+opt into a quality tag with `DARLUN_PROMPT_ENHANCE=on` (off by default).
+
 HTTP: `POST /generate` {prompt, params} → PNG · `GET /health` → resident
 model, VRAM, host RSS, last step time. An OpenAI-compatible
 `/v1/images/generations` shim and the dashboard ship with the server (M2/M4).

@@ -43,6 +43,8 @@ runs. The `darlun` CLI is the user-facing command — `flash` stays as an alias.
 | `DARLUN_MODEL` | `--model` | `sdxl-lightning` | engine model (only built one today) |
 | `DARLUN_VARIANT` | `--variant` | per-model (fp16) | weight variant |
 | `DARLUN_QUALITY` | `--quality` | — | tier→model, used only if `DARLUN_MODEL` unset |
+| `DARLUN_STEPS` | `--steps` | `8` | denoise steps (1..8). Runs the 4-step lightning checkpoint off its distilled schedule at 8 for better geometry — there is latency headroom (~1.5s vs the 4s budget). Set `4` for the exact ByteDance distilled schedule. |
+| `DARLUN_PROMPT_ENHANCE` | (boundary) | `''` (off) | opt-in prompt enhancement: append a quality tag to terse prompts. `on`/`1` = default suffix, any other string = that literal suffix. |
 | `DARLUN_HOST` | `--host` | `0.0.0.0` (container) | bind host |
 | `DARLUN_PORT` | `--port` | `8080` | bind port (in-container) |
 | `DARLUN_HOST_PORT` | (compose only) | `8080` | host-side published port — change when something else owns 8080 (owl: qengine → 8090) |

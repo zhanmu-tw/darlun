@@ -99,6 +99,55 @@ def test_generate_caps_steps(client):
     assert "budget" in r.json()["error"]
 
 
+def test_steps_default_is_8(client, monkeypatch):
+    monkeypatch.delenv("DARLUN_STEPS", raising=False)
+    c, _ = client
+    c.post("/generate", json={"prompt": "cat", "width": 64, "height": 64})
+    assert c.get("/health").json()["last_generation"]["steps"] == 8
+
+
+def test_steps_env_override(client, monkeypatch):
+    monkeypatch.setenv("DARLUN_STEPS", "3")
+    c, _ = client
+    c.post("/generate", json={"prompt": "cat", "width": 64, "height": 64})
+    assert c.get("/health").json()["last_generation"]["steps"] == 3
+
+
+def test_prompt_enhancement_opt_in(monkeypatch):
+    from darlun.engine.prompt import DEFAULT_SUFFIX
+    from darlun.server.api import EngineHandle, create_app
+
+    monkeypatch.setenv("DARLUN_PROMPT_ENHANCE", "on")
+    seen: list[str] = []
+
+    class Capturing(Dummy):
+        def encode(self, prompt, **kw):
+            seen.append(prompt)
+            return super().encode(prompt, **kw)
+
+    handle = EngineHandle(pipeline=Capturing(), model_name="sdxl-lightning")
+    c = TestClient(create_app(handle))
+    c.post("/generate", json={"prompt": "a banana", "width": 64, "height": 64})
+    assert seen and seen[0] == f"a banana, {DEFAULT_SUFFIX}"
+
+
+def test_prompt_enhancement_off_by_default(monkeypatch):
+    from darlun.server.api import EngineHandle, create_app
+
+    monkeypatch.delenv("DARLUN_PROMPT_ENHANCE", raising=False)
+    seen: list[str] = []
+
+    class Capturing(Dummy):
+        def encode(self, prompt, **kw):
+            seen.append(prompt)
+            return super().encode(prompt, **kw)
+
+    handle = EngineHandle(pipeline=Capturing(), model_name="sdxl-lightning")
+    c = TestClient(create_app(handle))
+    c.post("/generate", json={"prompt": "a banana", "width": 64, "height": 64})
+    assert seen and seen[0] == "a banana"
+
+
 def test_generate_validates_size(client):
     c, _ = client
     r = c.post("/generate", json={"prompt": "cat", "width": 1000, "height": 1024})

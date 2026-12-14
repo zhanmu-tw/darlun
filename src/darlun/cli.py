@@ -3,7 +3,7 @@
     darlun "a purple cat wearing a tiny top hat"
       --model flux-schnell|sdxl-lightning|sana
       --quality draft|fast|high        (default: high)
-      --steps N                        (default: model's distilled count; capped at 8)
+      --steps N                        (default: $DARLUN_STEPS or 8; capped at 8)
       --seed N
       --width/--height                 (default 1024x1024, multiples of 64)
       --out path.png
@@ -28,8 +28,8 @@ import time
 from pathlib import Path
 
 from .engine.budget import SIZE_MULTIPLE, is_valid_size
-
-MAX_STEPS = 8  # spec §4: never offer a >8-step model in v1
+from .engine.config import MAX_STEPS, default_steps
+from .engine.prompt import enhance_prompt
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -46,8 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--quality", choices=["draft", "fast", "high"],
                    default=os.environ.get("DARLUN_QUALITY", "high"),
                    help="quality tier → model mapping ($DARLUN_QUALITY; default high)")
-    p.add_argument("--steps", type=int, default=None,
-                   help=f"denoise steps (default: model's distilled count; capped at {MAX_STEPS})")
+    p.add_argument("--steps", type=int, default=default_steps(),
+                   help=f"denoise steps (default: $DARLUN_STEPS or 8; capped at {MAX_STEPS})")
     p.add_argument("--seed", type=int, default=None,
                    help="seed (omitted → random; same seed+prompt = same image)")
     p.add_argument("--width", type=int, default=1024)
@@ -105,13 +105,14 @@ def run_generation(args) -> int:
     steps = args.steps if args.steps is not None else entry.get("steps", 4)
     seed = args.seed if args.seed is not None else random.randrange(2**31)
     out = Path(args.out) if args.out else Path(_default_out())
+    prompt = enhance_prompt(" ".join(args.prompt))
 
     from .engine.metrics import Metrics
     from .engine.registry import get_pipeline
     from .engine.watchdog import RSSWatchdog
 
     metrics = Metrics(path=args.metrics or "darlun-metrics.jsonl")
-    metrics.event("run_start", model=model_name, prompt=args.prompt, seed=seed,
+    metrics.event("run_start", model=model_name, prompt=prompt, seed=seed,
                   steps=steps, width=args.width, height=args.height,
                   variant=args.variant, device=args.device)
 
@@ -124,7 +125,7 @@ def run_generation(args) -> int:
         watchdog.set_phase("steady")
     from .engine.pipeline import generate_timed
 
-    result = generate_timed(pipe, " ".join(args.prompt), seed=seed, steps=steps,
+    result = generate_timed(pipe, prompt, seed=seed, steps=steps,
                             width=args.width, height=args.height, metrics=metrics)
     watchdog.stop()
     out.parent.mkdir(parents=True, exist_ok=True)

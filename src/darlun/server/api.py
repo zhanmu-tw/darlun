@@ -28,7 +28,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..engine.budget import SIZE_MULTIPLE
+from ..engine.config import MAX_STEPS, default_steps
 from ..engine.metrics import Metrics
+from ..engine.prompt import enhance_prompt
 from ..engine.watchdog import (
     DEFAULT_LIMIT_MB,
     DEFAULT_SOFT_MB,
@@ -51,8 +53,6 @@ try:
         size: str | None = None
 except ImportError:  # server extras not installed — cli surfaces a clean error
     GenRequest = None  # type: ignore[assignment]
-
-MAX_STEPS = 8
 
 
 @dataclass
@@ -118,13 +118,12 @@ def _gen_params(body: dict) -> dict:
     prompt = body.get("prompt")
     if not prompt or not str(prompt).strip():
         raise ValueError("prompt is required")
-    params: dict = {"prompt": str(prompt)}
+    params: dict = {"prompt": enhance_prompt(str(prompt))}
     steps = body.get("steps")
-    if steps is not None:
-        steps = int(steps)
-        if steps < 1 or steps > MAX_STEPS:
-            raise ValueError(f"steps must be 1..{MAX_STEPS} (spec §4: >8 breaks the budget)")
-        params["steps"] = steps
+    steps = default_steps() if steps is None else int(steps)
+    if steps < 1 or steps > MAX_STEPS:
+        raise ValueError(f"steps must be 1..{MAX_STEPS} (spec §4: >8 breaks the budget)")
+    params["steps"] = steps
     seed = body.get("seed")
     if seed is not None:
         params["seed"] = int(seed)

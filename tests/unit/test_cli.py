@@ -17,7 +17,7 @@ def test_defaults_match_spec():
     assert a.model == "auto"
     assert a.quality == "high"
     assert a.width == 1024 and a.height == 1024
-    assert a.steps is None
+    assert a.steps == 8
     assert a.api is False
 
 
@@ -123,11 +123,13 @@ def test_env_vars_set_defaults(monkeypatch):
     monkeypatch.setenv("DARLUN_HOST", "0.0.0.0")
     monkeypatch.setenv("DARLUN_PORT", "9000")
     monkeypatch.setenv("DARLUN_VARIANT", "fp16")
+    monkeypatch.setenv("DARLUN_STEPS", "6")
     a = build_parser().parse_args([])
     assert a.model == "sdxl-lightning"
     assert a.host == "0.0.0.0"
     assert a.port == 9000
     assert a.variant == "fp16"
+    assert a.steps == 6
 
 
 def test_cli_flag_overrides_env(monkeypatch):
@@ -137,10 +139,12 @@ def test_cli_flag_overrides_env(monkeypatch):
 
 
 def test_unset_env_keeps_defaults(monkeypatch):
-    for var in ("DARLUN_MODEL", "DARLUN_QUALITY", "DARLUN_HOST", "DARLUN_PORT"):
+    for var in ("DARLUN_MODEL", "DARLUN_QUALITY", "DARLUN_HOST", "DARLUN_PORT",
+                "DARLUN_STEPS", "DARLUN_PROMPT_ENHANCE"):
         monkeypatch.delenv(var, raising=False)
     a = build_parser().parse_args(["cat"])
     assert a.model == "auto"
     assert a.quality == "high"
     assert a.host == "127.0.0.1"
     assert a.port == 8080
+    assert a.steps == 8
