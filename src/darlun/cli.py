@@ -1,0 +1,134 @@
+"""FLASH CLI — spec §8.
+
+    flash "a purple cat wearing a tiny top hat"
+      --model flux-schnell|sdxl-lightning|sana
+      --quality draft|fast|high        (default: high)
+      --steps N                        (default: model's distilled count; capped at 8)
+      --seed N
+      --width/--height                 (default 1024x1024, multiples of 64)
+      --out path.png
+      --api                            (run HTTP server instead)
+
+Startup is lean by design: argparse here, torch only inside the run path
+(cold-start latency + unit tests without a GPU). ``darlun`` is an alias of
+``flash`` (operator decision: package stays darlun).
+"""
+
+from __future__ import annotations
+
+import argparse
+import random
+import sys
+import time
+from pathlib import Path
+
+from .engine.budget import SIZE_MULTIPLE, is_valid_size
+
+MAX_STEPS = 8  # spec §4: never offer a >8-step model in v1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="flash",
+        description="FLASH — single-GPU text-to-image engine for latency (sub-3s, "
+                    "zero host-RAM tolerance). Spec: FLASH-PLAN.md.",
+    )
+    p.add_argument("prompt", nargs="+", help="text prompt (words are joined)")
+    p.add_argument("--model", choices=["auto", "flux-schnell", "sdxl-lightning", "sana"],
+                   default="auto", help="engine model (default: auto = from --quality)")
+    p.add_argument("--quality", choices=["draft", "fast", "high"], default="high",
+                   help="quality tier → model mapping (default: high)")
+    p.add_argument("--steps", type=int, default=None,
+                   help=f"denoise steps (default: model's distilled count; capped at {MAX_STEPS})")
+    p.add_argument("--seed", type=int, default=None,
+                   help="seed (omitted → random; same seed+prompt = same image)")
+    p.add_argument("--width", type=int, default=1024)
+    p.add_argument("--height", type=int, default=1024)
+    p.add_argument("--out", type=str, default=None,
+                   help="output PNG path (default: flash-<timestamp>.png)")
+    p.add_argument("--api", action="store_true", help="run the HTTP server instead of generating")
+    p.add_argument("--host", default="127.0.0.1", help="server bind host (--api)")
+    p.add_argument("--port", type=int, default=8080, help="server port (--api)")
+    p.add_argument("--device", type=str, default=None,
+                   help="torch device (default: cuda:0 of what CUDA_VISIBLE_DEVICES exposes)")
+    p.add_argument("--variant", default=None,
+                   help="weight variant for the chosen model (e.g. q8/q4/fp16; catalog default)")
+    p.add_argument("--metrics", type=str, default=None,
+                   help="JSONL metrics file (spec §9); default: flash-metrics.jsonl in cwd")
+    p.add_argument("--verbose", action="store_true")
+    return p
+
+
+def resolve_model(args) -> tuple[str, dict]:
+    """(model_name, catalog_entry) from --model/--quality via the catalog."""
+    from .catalog import load_catalog
+
+    cat = load_catalog()
+    if args.model != "auto":
+        name = args.model
+    else:
+        name = cat["quality_map"][args.quality]
+    if name not in cat["models"]:
+        raise SystemExit(f"unknown model {name!r} (catalog: {sorted(cat['models'])})")
+    return name, cat["models"][name]
+
+
+def validate(args, model_name: str, entry: dict) -> None:
+    if args.steps is not None and (args.steps < 1 or args.steps > MAX_STEPS):
+        raise SystemExit(f"--steps must be 1..{MAX_STEPS} (spec §4: >8 breaks the "
+                         f"latency budget; model default is {entry.get('steps', 4)})")
+    if not is_valid_size(args.width, args.height):
+        raise SystemExit(f"--width/--height must be positive multiples of {SIZE_MULTIPLE} "
+                         f"(got {args.width}x{args.height})")
+
+
+def _default_out() -> str:
+    return f"flash-{time.strftime('%Y%m%d-%H%M%S')}.png"
+
+
+def run_generation(args) -> int:
+    model_name, entry = resolve_model(args)
+    validate(args, model_name, entry)
+    steps = args.steps if args.steps is not None else entry.get("steps", 4)
+    seed = args.seed if args.seed is not None else random.randrange(2**31)
+    out = Path(args.out) if args.out else Path(_default_out())
+
+    from .engine.metrics import Metrics
+    from .engine.registry import get_pipeline
+
+    metrics = Metrics(path=args.metrics or "flash-metrics.jsonl")
+    metrics.event("run_start", model=model_name, prompt=args.prompt, seed=seed,
+                  steps=steps, width=args.width, height=args.height,
+                  variant=args.variant, device=args.device)
+
+    pipe = get_pipeline(model_name, variant=args.variant, device=args.device)
+    from .engine.pipeline import generate_timed
+
+    result = generate_timed(pipe, " ".join(args.prompt), seed=seed, steps=steps,
+                            width=args.width, height=args.height, metrics=metrics)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    result.image.save(out)
+    metrics.event("run_done", out=str(out), **result.headline())
+    print(f"{out}  ({result.total_s:.2f}s, seed {seed}, {steps} steps, "
+          f"model {model_name})", file=sys.stderr)
+    return 0
+
+
+def run_api(args) -> int:
+    try:
+        from .server.api import run_server
+    except ImportError as e:
+        raise SystemExit(f"HTTP server not built yet (M2): {e}")
+    return run_server(host=args.host, port=args.port, model=args.model,
+                      quality=args.quality, variant=args.variant, device=args.device)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.api:
+        return run_api(args)
+    return run_generation(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

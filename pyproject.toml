@@ -4,37 +4,34 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "darlun"
-version = "0.1.0"
-description = "Drop-in image generation & editing server for Qwen self-hosters on small GPUs"
+version = "1.0.0.dev0"
+description = "FLASH — single-GPU text-to-image engine for latency: sub-3s images, everything resident in VRAM, zero host-RAM tolerance"
 readme = "README.md"
-license = "MIT"
+license = { text = "MIT" }
 requires-python = ">=3.10"
+# Lean runtime by design: host RAM is a correctness property (spec §2), so
+# every dependency here earns its import cost. diffusers/transformers are
+# DEV-ORACLE only (extras.oracle), never runtime.
 dependencies = [
     "torch>=2.1.0",
-    "torchvision>=0.18",
     "safetensors>=0.4.0",
     "tokenizers>=0.15",
     "numpy>=1.24",
     "Pillow>=10.0",
     "pyyaml>=6.0",
-    # tokenizer fidelity: the 34-token template alignment is tokenizer-specific
-    # (T2-verified against the real Qwen tokenizer). Model math stays ours.
-    "transformers>=5.0",
-    # model downloads (resumable HF fetches in the loader/runbook)
-    "huggingface_hub>=0.26",
+    "pynvml>=11.5",       # PCIe/RSS telemetry (spec §9)
+    "huggingface_hub>=0.26",  # first-run model downloads (spec §6)
 ]
 
 [project.optional-dependencies]
-# Correctness oracle — DEV/TEST ONLY, never imported by the serving path (DESIGN.md §4.5).
+# Correctness oracle — DEV/TEST ONLY, never imported by the serving path.
 oracle = [
     "diffusers",
     "transformers",
     "accelerate",
+    "gguf>=0.13",   # numpy dequant oracle for GGUF io tests
 ]
-# GGUF format support for the io seeker (M3). Dequant math is ours; this is just
-# the format reader.
-gguf = ["gguf>=0.13"]
-# Serving (darlun-server): OpenAI-compatible API + jobs + dashboard.
+# Serving: OpenAI-compat shim + dashboard (M2/M4).
 server = [
     "fastapi>=0.110",
     "uvicorn>=0.29",
@@ -44,14 +41,20 @@ dev = [
     "ruff>=0.4",
 ]
 
+[project.scripts]
+flash = "darlun.cli:main"
+darlun = "darlun.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+darlun = ["catalog/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    "t1: synthetic architecture oracle tests (CPU, random weights)",
-    "t2: weight loading / keymap / dequant tests (needs disk, no GPU)",
-    "t3: end-to-end golden tests (needs GPU + real weights)",
-    "unit: pure unit tests (scheduler, budget, catalog, API)",
+    "unit: pure unit tests (CPU, no weights)",
+    "gpu: on-device tests (skip without CUDA)",
+    "bench: measurement harnesses (not correctness gates)",
 ]

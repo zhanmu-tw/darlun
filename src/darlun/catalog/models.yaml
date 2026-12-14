@@ -1,0 +1,104 @@
+# FLASH catalog — model registry (FLASH-PLAN.md §4).
+#
+# Sources verified against the HF API on 2026-12-14 (gating + file names +
+# sizes). `verified: false` = resolve before first download. Steps are the
+# distilled counts; the catalog loader refuses >8 (spec §4: budget).
+
+quality_map:
+  draft: sana
+  fast: sdxl-lightning
+  high: flux-schnell
+
+models:
+  flux-schnell:
+    display: FLUX.1-schnell
+    license: apache-2.0        # official FLUX.1-schnell license — verify at download
+    steps: 4
+    hidden: 3072
+    budget:                    # engine.budget.ModelBudget inputs
+      latent_spatial: 8        # VAE downsample
+      patch: 2                 # latent patchify → 1024² = 4096 tokens
+      workspace_factor: 8.0
+    variants:
+      q8:                      # spec §5 shipping fallback (~19.5GB total)
+        weights_bytes: 16300000000
+        sources:
+          - repo: city96/FLUX.1-schnell-gguf
+            file: flux1-schnell-Q8_0.gguf
+            format: gguf
+            bytes: 11820000000
+            verified: true
+          - repo: comfyanonymous/flux_text_encoders
+            file: t5xxl_fp8_e4m3fn.safetensors
+            format: safetensors
+            bytes: 4900000000
+            verified: true
+          - repo: comfyanonymous/flux_text_encoders
+            file: clip_l.safetensors
+            format: safetensors
+            bytes: 250000000
+            verified: true
+          # VAE: official black-forest-labs/FLUX.1-schnell is gated (token);
+          # no verified ungated mirror yet — resolve in M3 (FLASH-PLAN.md §9.2)
+      q4:                      # spec §5 W4-equivalent target (~13.5GB total)
+        weights_bytes: 9900000000
+        sources:
+          - repo: city96/FLUX.1-schnell-gguf
+            file: flux1-schnell-Q4_0.gguf
+            format: gguf
+            bytes: 6310000000
+            verified: true
+      w4a4:                    # SVDQuant — sm_86 viability is the M0 question
+        weights_bytes: 7000000000
+        sources:
+          - repo: mit-han-lab/nunchaku-flux.1-schnell
+            file: svdq-int4_r32-flux.1-schnell.safetensors
+            format: safetensors
+            verified: true
+        status: pending-m0     # nunchaku kernel support on sm_86 + torch 2.14
+
+  sdxl-lightning:
+    display: SDXL-Lightning (4-step)
+    license: see-upstream      # ByteDance/SDXL-Lightning LICENSE.md — verify
+    steps: 4
+    hidden: 1280               # UNet attention dim (workspace est. is an upper bound)
+    budget:
+      latent_spatial: 8
+      patch: 1                 # UNet attends on the latent grid (conservative)
+      workspace_factor: 8.0
+    variants:
+      fp16:
+        weights_bytes: 6600000000
+        sources:
+          - repo: ByteDance/SDXL-Lightning
+            file: sdxl_lightning_4step_unet.safetensors
+            format: safetensors
+            verified: true
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: vae/diffusion_pytorch_model.fp16.safetensors
+            format: safetensors
+            verified: false    # exact filename — resolve in M2
+          - repo: stabilityai/stable-diffusion-xl-base-1.0
+            file: text_encoder/... + text_encoder_2/...
+            format: safetensors
+            verified: false
+
+  sana:
+    display: SANA (draft tier)
+    license: see-upstream      # Efficiency-Large-Model — verify at download
+    steps: 8                   # base SANA-1.0 defaults to 20 steps → violates
+                               # spec §4's ≤8 rule; ship the distilled/Sprint
+                               # variant or get operator sign-off (M3+ decision)
+    hidden: 1152
+    budget:
+      latent_spatial: 32       # SANA's 32× AE — the sub-second story
+      patch: 2
+      workspace_factor: 6.0
+    status: stretch            # port lands after M2/M3 if schedule allows
+    variants:
+      fp16:
+        weights_bytes: 1300000000
+        sources:
+          - repo: Efficiency-Large-Model/Sana_600M_512px
+            format: safetensors
+            verified: false    # file layout — resolve when the port starts

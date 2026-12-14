@@ -1,0 +1,1 @@
+"""Package placeholder for model engines (M2: sdxl, M3: flux1, stretch: sana)."""
