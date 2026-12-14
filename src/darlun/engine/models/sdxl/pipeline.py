@@ -169,9 +169,13 @@ class SdxlLightningPipeline:
         vae_cfg = self._strip_config(json.loads((vae_dir / "config.json").read_text()))
         with torch.device("meta"):
             self.vae = AutoencoderKL(**vae_cfg)
+        # SDXL's fp16 VAE decode is numerically unstable (GroupNorm/GELU overflow
+        # → NaN → black image). diffusers itself keeps the VAE in fp32 even in
+        # fp16 UNet pipelines; the fp16 checkpoint upcasts cleanly. VRAM cost is
+        # ~+170MB on a 24GB card — negligible.
         assign_model_safetensors(self.vae,
                                  vae_dir / "diffusion_pytorch_model.fp16.safetensors",
-                                 device=self.device, dtype=torch.float16)
+                                 device=self.device, dtype=torch.float32)
         self.vae.eval().requires_grad_(False)
 
         # ByteDance's official recipe: trailing spacing → the distillation
@@ -235,8 +239,9 @@ class SdxlLightningPipeline:
 
     def decode(self, latents) -> Image.Image:
         z = latents[0] if isinstance(latents, tuple) else latents
+        vae_dtype = next(self.vae.parameters()).dtype
         with torch.no_grad():
-            dec = self.vae.decode(z / self.vae.config.scaling_factor,
+            dec = self.vae.decode(z.to(vae_dtype) / self.vae.config.scaling_factor,
                                   return_dict=False)[0]
         arr = ((dec.float().clamp(-1, 1) + 1) / 2 * 255).round().to(torch.uint8)
         return Image.fromarray(arr[0].permute(1, 2, 0).cpu().numpy())
