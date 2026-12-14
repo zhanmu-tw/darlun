@@ -115,3 +115,32 @@ def test_generation_requires_prompt():
     assert a.prompt == [] and a.api is False
     with pytest.raises(SystemExit, match="prompt is required"):
         run_generation(a)
+
+
+def test_env_vars_set_defaults(monkeypatch):
+    """DARLUN_* env vars back the argparse defaults (qengine-style config)."""
+    monkeypatch.setenv("DARLUN_MODEL", "sdxl-lightning")
+    monkeypatch.setenv("DARLUN_HOST", "0.0.0.0")
+    monkeypatch.setenv("DARLUN_PORT", "9000")
+    monkeypatch.setenv("DARLUN_VARIANT", "fp16")
+    a = build_parser().parse_args([])
+    assert a.model == "sdxl-lightning"
+    assert a.host == "0.0.0.0"
+    assert a.port == 9000
+    assert a.variant == "fp16"
+
+
+def test_cli_flag_overrides_env(monkeypatch):
+    monkeypatch.setenv("DARLUN_MODEL", "sdxl-lightning")
+    a = build_parser().parse_args(["cat", "--model", "sana"])
+    assert a.model == "sana"          # explicit flag beats env
+
+
+def test_unset_env_keeps_defaults(monkeypatch):
+    for var in ("DARLUN_MODEL", "DARLUN_QUALITY", "DARLUN_HOST", "DARLUN_PORT"):
+        monkeypatch.delenv(var, raising=False)
+    a = build_parser().parse_args(["cat"])
+    assert a.model == "auto"
+    assert a.quality == "high"
+    assert a.host == "127.0.0.1"
+    assert a.port == 8080

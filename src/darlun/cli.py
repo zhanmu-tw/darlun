@@ -21,6 +21,7 @@ Startup is lean by design: argparse here, torch only inside the run path
 from __future__ import annotations
 
 import argparse
+import os
 import random
 import sys
 import time
@@ -40,9 +41,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("prompt", nargs="*",
                    help="text prompt (words are joined); not needed for --api/serve")
     p.add_argument("--model", choices=["auto", "flux-schnell", "sdxl-lightning", "sana"],
-                   default="auto", help="engine model (default: auto = from --quality)")
-    p.add_argument("--quality", choices=["draft", "fast", "high"], default="high",
-                   help="quality tier → model mapping (default: high)")
+                   default=os.environ.get("DARLUN_MODEL", "auto"),
+                   help="engine model ($DARLUN_MODEL; default auto = from --quality)")
+    p.add_argument("--quality", choices=["draft", "fast", "high"],
+                   default=os.environ.get("DARLUN_QUALITY", "high"),
+                   help="quality tier → model mapping ($DARLUN_QUALITY; default high)")
     p.add_argument("--steps", type=int, default=None,
                    help=f"denoise steps (default: model's distilled count; capped at {MAX_STEPS})")
     p.add_argument("--seed", type=int, default=None,
@@ -52,14 +55,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", type=str, default=None,
                    help="output PNG path (default: flash-<timestamp>.png)")
     p.add_argument("--api", action="store_true", help="run the HTTP server instead of generating")
-    p.add_argument("--host", default="127.0.0.1", help="server bind host (--api)")
-    p.add_argument("--port", type=int, default=8080, help="server port (--api)")
+    p.add_argument("--host", default=os.environ.get("DARLUN_HOST", "127.0.0.1"),
+                   help="server bind host ($DARLUN_HOST; --api)")
+    p.add_argument("--port", type=int, default=int(os.environ.get("DARLUN_PORT", "8080")),
+                   help="server port ($DARLUN_PORT; --api)")
     p.add_argument("--device", type=str, default=None,
                    help="torch device (default: cuda:0 of what CUDA_VISIBLE_DEVICES exposes)")
-    p.add_argument("--variant", default=None,
-                   help="weight variant for the chosen model (e.g. q8/q4/fp16; catalog default)")
-    p.add_argument("--metrics", type=str, default=None,
-                   help="JSONL metrics file (spec §9); default: flash-metrics.jsonl in cwd")
+    p.add_argument("--variant", default=os.environ.get("DARLUN_VARIANT") or None,
+                   help="weight variant ($DARLUN_VARIANT; e.g. q8/q4/fp16; catalog default)")
+    p.add_argument("--metrics", type=str, default=os.environ.get("DARLUN_METRICS"),
+                   help="JSONL metrics file ($DARLUN_METRICS; spec §9); default: flash-metrics.jsonl in cwd")
     p.add_argument("--verbose", action="store_true")
     return p
 
@@ -136,7 +141,8 @@ def run_api(args) -> int:
     except ImportError as e:
         raise SystemExit(f"HTTP server not built yet (M2): {e}")
     return run_server(host=args.host, port=args.port, model=args.model,
-                      quality=args.quality, variant=args.variant, device=args.device)
+                      quality=args.quality, variant=args.variant, device=args.device,
+                      metrics_path=args.metrics)
 
 
 def main(argv: list[str] | None = None) -> int:
