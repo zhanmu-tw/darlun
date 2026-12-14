@@ -41,7 +41,7 @@ def test_arena_single_reservation_roundtrip():
     assert total >= 40 * 2**20
     # one reservation: the allocator delta is the arena (± slack), not per-tensor churn
     assert 0 < after - before <= total + 4 * 2**20
-    src = torch.randn(4096, 4096, dtype=torch.float16)
+    src = torch.randn(4096, 4096, dtype=torch.float16, device="cuda")
     a["w1"].copy_(src)
     torch.testing.assert_close(a["w1"], src, atol=0, rtol=0)
     # views live on cuda and alias the reservation
@@ -66,30 +66,35 @@ def test_streaming_load_small_host_rss_delta(tmp_path):
 
     assert rep.tensors == 16
     for k, v in tensors.items():
-        torch.testing.assert_close(arena[k], v, atol=0, rtol=0)
+        torch.testing.assert_close(arena[k].cpu(), v, atol=0, rtol=0)
     # spec §2: ≤2GB transient during load — a 32MB stream must not move RSS
     # by more than a small margin (mmap faults + CUDA bookkeeping)
     assert rss1 - rss0 < 300, f"host RSS grew {rss1 - rss0}MB during load"
 
 
 def _nvml_handle_for_current_cuda():
-    """Map torch's CUDA device 0 → its NVML handle via PCI bus id.
+    """Map torch's CUDA device 0 → its NVML handle.
 
     With CUDA_VISIBLE_DEVICES=1, NVML index 0 is a *different physical card*
-    (the LLM co-tenant's) — sampling it would measure the wrong tenant.
-    Returns None when the mapping isn't possible (test then degrades to the
-    structural guarantee only).
+    (the LLM co-tenant's) — sampling it would measure the wrong tenant. The
+    CUDA `minor` number matches NVML's minor number for the same physical
+    device (both are /dev/nvidiaN minors). Returns None when unmappable (the
+    test then degrades to the structural guarantee only).
     """
     import pynvml
     pynvml.nvmlInit()
     props = torch.cuda.get_device_properties(0)
-    bus = getattr(props, "pci_bus_id", None)
-    if bus is None:
+    minor = getattr(props, "minor", None)
+    if minor is None:
         return None
-    try:
-        return pynvml.nvmlDeviceGetHandleByPciBusId(str(bus))
-    except Exception:  # noqa: BLE001 — odd bus-id formats across torch versions
-        return None
+    for i in range(pynvml.nvmlDeviceGetCount()):
+        h = pynvml.nvmlDeviceGetHandleByIndex(i)
+        try:
+            if pynvml.nvmlDeviceGetMinorNumber(h) == minor:
+                return h
+        except Exception:  # noqa: BLE001
+            continue
+    return None
 
 
 def test_pcie_idle_during_resident_compute():

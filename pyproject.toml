@@ -19,7 +19,7 @@ dependencies = [
     "numpy>=1.24",
     "Pillow>=10.0",
     "pyyaml>=6.0",
-    "pynvml>=11.5",       # PCIe/RSS telemetry (spec §9)
+    "nvidia-ml-py>=13.567",  # PCIe/RSS telemetry (spec §9); provides `import pynvml`
     "huggingface_hub>=0.26",  # first-run model downloads (spec §6)
 ]
 
