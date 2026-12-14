@@ -1,0 +1,33 @@
+# DARLUN container — GPU-pinned serving stack.
+#
+#   docker compose up -d          # first boot downloads weights into the volume
+#   docker compose logs -f        # watch the boot download / server start
+#
+# GPU pinning: device_ids below keeps the engine on GPU1 (owl's LLM co-tenant
+# lives on GPU0 — never disturb it). Single-GPU box: switch to ["0"].
+services:
+  darlun:
+    build: .
+    image: darlun:dev
+    environment:
+      DARLUN_MODEL: sdxl-lightning   # only built engine until M3 (flux-schnell)
+      DARLUN_HOST: 0.0.0.0
+      DARLUN_PORT: "8080"
+      # DARLUN_VARIANT: fp16
+      # HF_TOKEN: hf_xxx             # optional: faster pulls + gated repos
+      # DARLUN_CACHE_DIR: /models/hf
+    ports:
+      - "8080:8080"
+    volumes:
+      - darlun-models:/models        # weights persist across restarts
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["1"]      # GPU1 on owl; GPU0 = LLM co-tenant
+              capabilities: [gpu]
+
+volumes:
+  darlun-models:
