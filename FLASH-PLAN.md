@@ -329,3 +329,43 @@ M0 is one afternoon on owl and can run while M1 skeleton work proceeds locally
   kept in `tests/bench/` for FLUX quant comparisons (M3).
 - **Pending**: SDXL p50/VRAM/RSS numbers — bootstrap downloading the catalog
   subset (~7GB, 17 files) on owl; then e2e on GPU1.
+
+### 2026-12-14 — M2 e2e green (SDXL-Lightning runs on owl GPU1)
+
+Full e2e on owl (`tests/gpu/test_sdxl_e2e.py`, 3/3 pass). Real images, not
+placeholders — eyeballed a purple-cat PNG (mean 139 / std 40), seed-divergent.
+
+- **Latency (1024², 4 steps, fp16 UNet + fp32 VAE)**:
+  - cold (first gen in-process): **1.103s** = encode 0.145 + denoise 0.482
+    + decode 0.477 + overhead ~0.0
+  - warm p50: **0.853s** (gen2 0.848s) — one-time cuBLAS/cuDNN warmup is the
+    cold-vs-warm delta. **Sub-3s target met with ~3.5× margin.**
+  - breakdown note: decode ≈ denoise (fp32 VAE is the cost of correctness —
+    see the NaN fix below). FLUX (M3) has a different VAE economics.
+- **VRAM peak**: **10.7GB** (24GB card, ~13GB headroom — room for M3 FLUX
+  weights + activations without eviction).
+- **Determinism**: intra-process bit-exact (same seed+prompt → identical
+  bytes). Cross-process determinism still untested (tracked, not blocking).
+- **RSS budget renegotiated (operator)**: the original 1GB hard ceiling is
+  unreachable with the torch stack — measured floor is ~1.83GB and *flat*
+  (506MB import → 969MB load → 1832MB after gen1 → gen2 unchanged). Allocator
+  env tweaks (`expandable_segments`, `CUBLAS_WORKSPACE_CONFIG`) don't move it.
+  New contract: **VmRSS ≤ 2048MB hard-abort + RssAnon ≤ 1600MB soft-warn +
+  zero-growth-after-warmup** (gen2 RSS ≤ gen1 RSS + 64MB). The guarantee that
+  matters for the co-tenant is *flatness*, not the absolute floor — the engine
+  never grows after the first generation. Watchdog + e2e test pin all three.
+- **Two M2 correctness bugs found & fixed** (both would have shipped black /
+  collapsed images):
+  1. `4927b23` — scheduler stepped on the `scale_model_input` tensor instead
+     of the raw sample → trajectory collapse (lat std 0.079 vs 0.58). Fix:
+     separate `model_input`; `scale_model_input` is UNet-only, `scheduler.step`
+     gets the raw sample (mirrors the diffusers SDXL reference).
+  2. `8060d53` — fp16 SDXL VAE decode NaNs on 3090 → black image. Fix: VAE
+     loads fp32 (upcast from the fp16 ckpt); `decode()` casts the latent to
+     the VAE dtype. Costs ~0.2–0.3s decode, well inside budget.
+- **Container (this session)**: Dockerfile (cuda12.6-runtime + torch
+  2.14.1+cu126, one-resolve pin), boot-download entrypoint (DARLUN_* env,
+  weights on a `/models` volume — never baked in), compose pins GPU1
+  (`device_ids: ["1"]`; GPU0 = LLM co-tenant, never touched). Dashboard
+  rewire pulled forward from M4 (jobs.py restored, SSE state stream, memory
+  cards reworked to VRAM/host-RAM/cache).

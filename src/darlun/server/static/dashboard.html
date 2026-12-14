@@ -284,7 +284,7 @@ function renderState(jobs){
   let pct = 0, indet = false;
   if(run){
     const ph = (run.progress||{}).phase;
-    if(ph === 'encoding'){ state='encoding'; label='Encoding prompt'; detail='text encoder streaming from disk'; indet=true; }
+    if(ph === 'encoding'){ state='encoding'; label='Encoding prompt'; detail='CLIP text encoders'; indet=true; }
     else if(ph === 'denoising'){ state='denoising'; const t=run.progress.total||0; label=`Denoising ${(run.progress.step||0)+1}/${t}`; detail='diffusion steps'; pct=t?100*(run.progress.step+1)/t:0; }
     else if(ph === 'decoding'){ state='decoding'; label='Decoding'; detail='full-res VAE decode'; pct=100; }
     else { state='denoising'; label='Generating'; indet=true; }
