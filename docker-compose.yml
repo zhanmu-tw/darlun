@@ -1,24 +1,38 @@
-# DARLUN container — GPU-pinned serving stack.
+# DARLUN container — GPU-pinned text-to-image serving stack.
 #
-#   docker compose up -d          # first boot downloads weights into the volume
-#   docker compose logs -f        # watch the boot download / server start
+# Configure with a .env file next to this compose (copy .env.example) or by
+# exporting vars in your shell. Every knob has a sane default, so a bare
+# `docker compose up -d` works on a single-GPU box with no edits.
 #
-# GPU pinning: device_ids below keeps the engine on GPU1 (owl's LLM co-tenant
-# lives on GPU0 — never disturb it). Single-GPU box: switch to ["0"].
+#   docker compose up -d --build  # build the image (if needed) and serve
+#   docker compose logs -f        # watch boot download → server start
+#   docker compose down           # stop (weights persist in the volume)
+#   docker compose up -d          # restart; cached weights → no re-download
+#
+# Knobs (all optional): DARLUN_MODEL, DARLUN_VARIANT, DARLUN_HOST, DARLUN_PORT
+# (in-container), DARLUN_HOST_PORT (host-published — change if 8080 is taken),
+# DARLUN_CACHE_DIR, DARLUN_METRICS, DARLUN_VERIFY, DARLUN_GPU (device id),
+# HF_TOKEN (faster/more-reliable pulls + gated repos). See .env.example.
+#
+# GPU: DARLUN_GPU selects the device id (default 1 — on owl the LLM co-tenant
+# lives on GPU0; set DARLUN_GPU=0 on a dedicated box).
 services:
   darlun:
     build: .
     image: darlun:dev
+    container_name: darlun
     environment:
-      DARLUN_MODEL: sdxl-lightning   # only built engine until M3 (flux-schnell)
-      DARLUN_HOST: 0.0.0.0
-      DARLUN_PORT: "8080"            # in-container bind port
-      # DARLUN_VARIANT: fp16
-      # HF_TOKEN: hf_xxx             # optional: faster pulls + gated repos
-      # DARLUN_CACHE_DIR: /models/hf
+      DARLUN_MODEL: ${DARLUN_MODEL:-sdxl-lightning}   # only built engine until M3
+      DARLUN_VARIANT: ${DARLUN_VARIANT:-}             # empty → catalog default
+      DARLUN_HOST: ${DARLUN_HOST:-0.0.0.0}
+      DARLUN_PORT: ${DARLUN_PORT:-8080}               # in-container bind port
+      DARLUN_CACHE_DIR: ${DARLUN_CACHE_DIR:-/models/hf}
+      DARLUN_METRICS: ${DARLUN_METRICS:-/models/darlun-metrics.jsonl}
+      DARLUN_VERIFY: ${DARLUN_VERIFY:-1}              # sha256-verify downloads
+      HF_TOKEN: ${HF_TOKEN:-}                         # optional; empty → unset
     ports:
-      # host:container — set DARLUN_HOST_PORT (env or .env) if something else
-      # owns 8080 on the host (owl: qengine does → use 8090).
+      # host:container. Set DARLUN_HOST_PORT when something else owns the host
+      # port (owl: qengine holds 8080 → DARLUN_HOST_PORT=8090).
       - "${DARLUN_HOST_PORT:-8080}:${DARLUN_PORT:-8080}"
     volumes:
       - darlun-models:/models        # weights persist across restarts
@@ -28,7 +42,7 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              device_ids: ["1"]      # GPU1 on owl; GPU0 = LLM co-tenant
+              device_ids: ["${DARLUN_GPU:-1}"]   # GPU1 on owl; GPU0 = co-tenant
               capabilities: [gpu]
 
 volumes:

@@ -48,9 +48,14 @@ runs. The `darlun` CLI is the user-facing command — `flash` stays as an alias.
 | `DARLUN_HOST_PORT` | (compose only) | `8080` | host-side published port — change when something else owns 8080 (owl: qengine → 8090) |
 | `DARLUN_CACHE_DIR` | `HF_HOME` | `/models/hf` | weights cache root (the volume); entrypoint exports it as `HF_HOME` |
 | `DARLUN_METRICS` | `--metrics` | `/models/darlun-metrics.jsonl` | JSONL metrics path |
-| `DARLUN_VERIFY` | — | `1` | sha256-verify downloads |
-| `HF_TOKEN` | (huggingface_hub) | — | **optional** HF token → higher rate limits (fewer CDN stalls) + access to gated repos. Standard env var; flows through `download_model` automatically (not a DARLUN-specific name). |
-| `CUDA_VISIBLE_DEVICES` | (torch) | host sets | GPU pinning (GPU1 on owl) |
+| `DARLUN_VERIFY` | (entrypoint) | `1` | sha256-verify downloads; `0`/`false`/`no` disables |
+| `DARLUN_GPU` | (compose) | `1` | GPU device id handed to the container (`device_ids`); GPU1 on owl, GPU0 = co-tenant |
+| `HF_TOKEN` | (huggingface_hub) | — | **optional** HF token → higher rate limits (fewer CDN stalls) + access to gated repos. Standard env var; flows through `download_model` automatically (not a DARLUN-specific name). Empty (compose default) is treated as unset. |
+| `CUDA_VISIBLE_DEVICES` | (torch) | set by runtime | torch-level GPU view; normally left to the runtime — `DARLUN_GPU` (compose `device_ids`) is the pin that matters |
+
+All knobs are set from a `.env` file (copy `.env.example`) or the shell; the
+compose interpolates each with `${VAR:-default}`, so a bare `docker compose up
+-d` works with no edits. See `.env.example` for the full annotated list.
 
 Implementation: a thin `docker/entrypoint.sh` (or the `darlun serve` subcommand
 — see §5) translates these into the existing CLI/server calls. No new config
